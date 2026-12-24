@@ -8,8 +8,9 @@
     <!-- Voice stages. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- No foreground-service permissions: voice runs while the room is on
+         screen. Declaring FGS types we do not use only adds Play policy
+         review burden. -->
 
     <!-- The radar is useless without network; chat is a socket. -->
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -19,7 +20,8 @@
         android:label="KIITPulse"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config">
         <activity
             android:name=".MainActivity"
             android:exported="true"

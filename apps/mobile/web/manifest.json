@@ -1,11 +1,11 @@
 {
-    "name": "kiitpulse",
-    "short_name": "kiitpulse",
+    "name": "KIITPulse",
+    "short_name": "KIITPulse",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#070D0B",
+    "theme_color": "#070D0B",
+    "description": "Hyper-local campus radar for KIIT: zone-local trending topics, ephemeral chat and voice rooms.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
