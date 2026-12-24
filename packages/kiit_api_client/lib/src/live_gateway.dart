@@ -133,8 +133,9 @@ class LiveGateway implements PulseGateway {
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) _fail(res);
     return List.unmodifiable(
-      (jsonDecode(res.body) as List<dynamic>)
-          .map((e) => TopicPulse.fromJson(e as Map<String, dynamic>)),
+      (jsonDecode(res.body) as List<dynamic>).map(
+        (e) => TopicPulse.fromJson(e as Map<String, dynamic>),
+      ),
     );
   }
 
@@ -221,8 +222,10 @@ class LiveGateway implements PulseGateway {
   /// the subscription is keyed by topic so repeat callers do not fan out twice.
   void _pumpSocket(String topicId, ChatSocketService socket) {
     if (_socketSubs.containsKey(topicId)) return;
-    final msgCtrl =
-        _msgCtrls.putIfAbsent(topicId, () => StreamController.broadcast());
+    final msgCtrl = _msgCtrls.putIfAbsent(
+      topicId,
+      () => StreamController.broadcast(),
+    );
     _socketSubs[topicId] = [
       socket.messages.listen((m) {
         if (!_disposed && !msgCtrl.isClosed) msgCtrl.add(m);
@@ -278,8 +281,9 @@ class LiveGateway implements PulseGateway {
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) _fail(res);
     return List.unmodifiable(
-      (jsonDecode(res.body) as List<dynamic>)
-          .map((e) => EphemeralMessage.fromJson(e as Map<String, dynamic>)),
+      (jsonDecode(res.body) as List<dynamic>).map(
+        (e) => EphemeralMessage.fromJson(e as Map<String, dynamic>),
+      ),
     );
   }
 
@@ -451,11 +455,11 @@ class LiveGateway implements PulseGateway {
       );
 
   StageRole _roleFrom(String? raw) => switch (raw) {
-        'moderator' => StageRole.moderator,
-        'speaker' => StageRole.speaker,
-        'handRaised' || 'hand_raised' => StageRole.handRaised,
-        _ => StageRole.listener,
-      };
+    'moderator' => StageRole.moderator,
+    'speaker' => StageRole.speaker,
+    'handRaised' || 'hand_raised' => StageRole.handRaised,
+    _ => StageRole.listener,
+  };
 
   // ---- Passport ----------------------------------------------------------
 
@@ -466,8 +470,9 @@ class LiveGateway implements PulseGateway {
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) _fail(res);
     return List.unmodifiable(
-      (jsonDecode(res.body) as List<dynamic>)
-          .map((e) => FoilBadge.fromJson(e as Map<String, dynamic>)),
+      (jsonDecode(res.body) as List<dynamic>).map(
+        (e) => FoilBadge.fromJson(e as Map<String, dynamic>),
+      ),
     );
   }
 
@@ -503,7 +508,9 @@ class LiveGateway implements PulseGateway {
     if (res.statusCode != 200) _fail(res);
     final json = jsonDecode(res.body) as Map<String, dynamic>;
     return OtpChallenge(
-      expiresIn: Duration(seconds: (json['expires_in'] as num?)?.toInt() ?? 600),
+      expiresIn: Duration(
+        seconds: (json['expires_in'] as num?)?.toInt() ?? 600,
+      ),
       devCode: json['dev_code'] as String?,
     );
   }
@@ -604,6 +611,20 @@ class LiveGateway implements PulseGateway {
         .delete(_uri('/account'), headers: _headers)
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) _fail(res);
+  }
+
+  @override
+  Future<ServerConfig> fetchServerConfig() async {
+    // Public endpoint: no session needed, and asking before sign-in must
+    // not throw through sessionProvider.
+    final res = await _http
+        .get(
+          _uri('/config'),
+          headers: const {'content-type': 'application/json'},
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) _fail(res);
+    return ServerConfig.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
   @override

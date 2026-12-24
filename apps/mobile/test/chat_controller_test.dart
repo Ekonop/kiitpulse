@@ -44,8 +44,11 @@ class _HistoryFailsGateway implements PulseGateway {
     String topicId, {
     int limit = 50,
   }) async {
-    throw const GatewayException('history unavailable',
-        code: 'UNAVAILABLE', retryable: true);
+    throw const GatewayException(
+      'history unavailable',
+      code: 'UNAVAILABLE',
+      retryable: true,
+    );
   }
 
   @override
@@ -78,8 +81,7 @@ class _HistoryFailsGateway implements PulseGateway {
     required String title,
     required String description,
     required CampusZone zone,
-  }) async =>
-      throw UnimplementedError();
+  }) async => throw UnimplementedError();
   @override
   Future<void> sendReaction({
     required String topicId,
@@ -90,8 +92,7 @@ class _HistoryFailsGateway implements PulseGateway {
   Future<StageToken> mintStageToken({
     required String topicId,
     required bool asSpeaker,
-  }) async =>
-      throw UnimplementedError();
+  }) async => throw UnimplementedError();
   @override
   @override
   Future<void> joinStage(String topicId) async {}
@@ -132,6 +133,8 @@ class _HistoryFailsGateway implements PulseGateway {
   @override
   Future<void> deleteAccount() async {}
   @override
+  Future<ServerConfig> fetchServerConfig() async => ServerConfig.off;
+  @override
   void dispose() {}
 }
 
@@ -147,8 +150,7 @@ EphemeralMessage _msg(String id, String body, {String roll = '241551204'}) {
 }
 
 void main() {
-  test(
-      'live messages still arrive when the history request fails '
+  test('live messages still arrive when the history request fails '
       '(regression: room went permanently silent)', () async {
     final gateway = _HistoryFailsGateway();
     final container = ProviderContainer(
@@ -164,8 +166,11 @@ void main() {
     // _boot awaits history; let it throw and settle.
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    expect(gateway.watchCalls, greaterThan(0),
-        reason: 'the live stream must be subscribed even if history failed');
+    expect(
+      gateway.watchCalls,
+      greaterThan(0),
+      reason: 'the live stream must be subscribed even if history failed',
+    );
 
     gateway.emit(_msg('srv-1', 'live message after history error'));
     await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -196,8 +201,11 @@ void main() {
     gateway.emitStatus(SocketStatus.disconnected);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    expect(notifier.connectionState, SocketStatus.disconnected,
-        reason: 'the room needs to know the socket died');
+    expect(
+      notifier.connectionState,
+      SocketStatus.disconnected,
+      reason: 'the room needs to know the socket died',
+    );
   });
 
   test('a failed send is marked failed and retry re-sends it', () async {
@@ -224,22 +232,30 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     await notifier.send('will fail');
-    final failed = (container.read(topicChatProvider('t1')).valueOrNull ??
-            const <EphemeralMessage>[])
-        .where((m) => m.status == MessageStatus.failed)
-        .toList();
+    final failed =
+        (container.read(topicChatProvider('t1')).valueOrNull ??
+                const <EphemeralMessage>[])
+            .where((m) => m.status == MessageStatus.failed)
+            .toList();
     expect(failed, hasLength(1), reason: 'the send error must be visible');
 
     // Now let it succeed and retry.
     gateway.failSend = false;
     await notifier.retry(failed.single.id);
-    final after = container.read(topicChatProvider('t1')).valueOrNull ??
+    final after =
+        container.read(topicChatProvider('t1')).valueOrNull ??
         const <EphemeralMessage>[];
 
-    expect(after.where((m) => m.status == MessageStatus.failed), isEmpty,
-        reason: 'retry must clear the failed copy');
-    expect(after.map((m) => m.content), contains('will fail'),
-        reason: 'retry must re-deliver the original body exactly once');
+    expect(
+      after.where((m) => m.status == MessageStatus.failed),
+      isEmpty,
+      reason: 'retry must clear the failed copy',
+    );
+    expect(
+      after.map((m) => m.content),
+      contains('will fail'),
+      reason: 'retry must re-deliver the original body exactly once',
+    );
     expect(
       after.where((m) => m.content == 'will fail'),
       hasLength(1),

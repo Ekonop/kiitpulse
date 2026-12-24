@@ -80,10 +80,7 @@ abstract interface class PulseGateway {
   Future<void> leaveStage(String topicId);
 
   /// Raise / lower a hand on a stage.
-  Future<void> setHandRaised({
-    required String topicId,
-    required bool raised,
-  });
+  Future<void> setHandRaised({required String topicId, required bool raised});
 
   /// Who is on the stage right now.
   Stream<List<VoiceParticipant>> watchStage(String topicId);
@@ -123,7 +120,30 @@ abstract interface class PulseGateway {
   /// Delete this student's server-side data (activity, blocks, presence).
   Future<void> deleteAccount();
 
+  // ---- Server config -----------------------------------------------------
+
+  /// Feature flags from the deployment (`GET /config`).
+  ///
+  /// Voice is the flag that matters: stages exist only when the operator
+  /// enabled them AND LiveKit is configured. Callers must treat a failed
+  /// fetch as voice-off — the safe default is no voice UI, never a dead
+  /// join button.
+  Future<ServerConfig> fetchServerConfig();
+
   void dispose();
+}
+
+/// Deployment feature flags, as reported by `GET /config`.
+class ServerConfig {
+  const ServerConfig({required this.voiceEnabled});
+
+  /// Safe default when the config cannot be fetched.
+  static const off = ServerConfig(voiceEnabled: false);
+
+  final bool voiceEnabled;
+
+  factory ServerConfig.fromJson(Map<String, dynamic> json) =>
+      ServerConfig(voiceEnabled: json['voice_enabled'] as bool? ?? false);
 }
 
 /// The authenticated student.
