@@ -18,6 +18,7 @@ Requires a backend configured against LiveKit. Start the SFU in dev mode:
     KIITPULSE_LIVEKIT_URL=ws://127.0.0.1:7880 \
     KIITPULSE_LIVEKIT_KEY=devkey KIITPULSE_LIVEKIT_SECRET=secret \
     KIITPULSE_JWT_SECRET=0123456789abcdef0123456789abcdef \
+    KIITPULSE_AUTH_DEV_MODE=1 KIITPULSE_MODERATOR_ROLLS=241551058 \
     KIITPULSE_ADDR=:8102 go run .
     python3 integration/verify_voice_live.py
 
@@ -76,7 +77,9 @@ def ws_join(ws_url, token):
 
 
 def main():
-    status, signin = post("/auth/signin", {"email": EMAIL})
+    status, otp = post("/auth/otp/request", {"email": EMAIL})
+    assert status == 200 and otp.get("dev_code"), (status, otp)
+    status, signin = post("/auth/signin", {"email": EMAIL, "code": otp["dev_code"]})
     assert status == 200, (status, signin)
     token = signin["token"]
 
@@ -100,7 +103,17 @@ def main():
     assert status == 200, (status, listener)
     assert listener["publish"] is False, listener
 
-    # 2. After a grant, publish rights appear.
+    # 2. A non-moderator cannot grant themselves a speaker slot...
+    status, otp2 = post("/auth/otp/request", {"email": "241551059@kiit.ac.in"})
+    assert status == 200 and otp2.get("dev_code"), (status, otp2)
+    status, other = post("/auth/signin", {"email": "241551059@kiit.ac.in", "code": otp2["dev_code"]})
+    assert status == 200, (status, other)
+    status, body = post(f"/voice/stage/{topic_id}/speakers", {"roll": "241551059"}, other["token"])
+    assert status == 403 and body.get("code") == "MODERATOR_REQUIRED", (status, body)
+    print("PASS a non-moderator cannot self-grant a speaker slot")
+
+    # ...but a moderator (KIITPULSE_MODERATOR_ROLLS includes ROLL in CI/dev)
+    # can grant, and publish rights then appear.
     assert post(f"/voice/stage/{topic_id}/speakers", {"roll": ROLL}, token)[0] == 200
     status, speaker = post("/voice/token", {"topic_id": topic_id, "as_speaker": True}, token)
     assert status == 200 and speaker["publish"] is True, (status, speaker)

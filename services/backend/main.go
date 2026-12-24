@@ -11,6 +11,9 @@
 //	KIITPULSE_ADDR         default :8080
 //	KIITPULSE_ORIGIN       CORS origin, default *
 //	KIITPULSE_WEB_ROOT     directory of built web assets to serve at /
+//	KIITPULSE_SMTP_HOST/PORT/USER/PASS/FROM  sign-in code delivery
+//	KIITPULSE_AUTH_DEV_MODE=1  return OTP codes in the API response (local only)
+//	KIITPULSE_MODERATOR_ROLLS  comma-separated rolls that may grant speakers
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -156,7 +160,29 @@ func main() {
 		log.Warn("voice disabled: set KIITPULSE_LIVEKIT_URL/_KEY/_SECRET to enable stages")
 	}
 
+	devAuth := os.Getenv("KIITPULSE_AUTH_DEV_MODE") == "1"
+	mailer := auth.SMTPMailer(
+		env("KIITPULSE_SMTP_HOST", ""), env("KIITPULSE_SMTP_PORT", ""),
+		env("KIITPULSE_SMTP_USER", ""), env("KIITPULSE_SMTP_PASS", ""),
+		env("KIITPULSE_SMTP_FROM", ""),
+	)
+	if devAuth {
+		log.Warn("KIITPULSE_AUTH_DEV_MODE is ON: sign-in codes are returned in API responses. Never run this in production.")
+	} else if mailer == nil {
+		log.Warn("no SMTP configured and dev auth off: sign-in will return 503 until KIITPULSE_SMTP_* is set")
+	}
+	moderators := map[string]bool{}
+	for _, roll := range strings.Split(os.Getenv("KIITPULSE_MODERATOR_ROLLS"), ",") {
+		if roll = strings.TrimSpace(roll); roll != "" {
+			moderators[roll] = true
+		}
+	}
+
 	router := api.NewRouter(api.Deps{
+		OTP:         auth.NewOTPStore(rdb, secret),
+		Mailer:      mailer,
+		DevAuth:     devAuth,
+		Moderators:  moderators,
 		Log:         log,
 		Auth:        authSvc,
 		Radar:       store,

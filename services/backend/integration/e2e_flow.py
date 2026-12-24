@@ -26,8 +26,16 @@ WS_HOST = BASE.split("//", 1)[1].split(":")[0]
 WS_PORT = int(BASE.rsplit(":", 1)[1])
 
 def signin(email):
-    req = urllib.request.Request(BASE + "/auth/signin",
+    # OTP flow: request a code (dev-mode servers return it as dev_code),
+    # then exchange email+code for a session. An email alone must not
+    # be enough - that was the impersonation hole this replaced.
+    req = urllib.request.Request(BASE + "/auth/otp/request",
         data=json.dumps({"email": email}).encode(),
+        headers={"Content-Type": "application/json"})
+    otp = json.load(urllib.request.urlopen(req))
+    assert otp.get("dev_code"), f"e2e needs KIITPULSE_AUTH_DEV_MODE=1 server: {otp}"
+    req = urllib.request.Request(BASE + "/auth/signin",
+        data=json.dumps({"email": email, "code": otp["dev_code"]}).encode(),
         headers={"Content-Type": "application/json"})
     d = json.load(urllib.request.urlopen(req))
     return d["token"], d["roll_number"]
