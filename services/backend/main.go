@@ -11,6 +11,12 @@
 //	KIITPULSE_ADDR         default :8080
 //	KIITPULSE_ORIGIN       CORS origin, default *
 //	KIITPULSE_WEB_ROOT     directory of built web assets to serve at /
+//	KIITPULSE_SMTP_HOST/PORT/USER/PASS/FROM  sign-in code delivery
+//	KIITPULSE_AUTH_DEV_MODE=1  return OTP codes in the API response (local only)
+//	KIITPULSE_MODERATOR_ROLLS  comma-separated rolls that may grant speakers
+//	KIITPULSE_VOICE_ENABLED=1  opt in to voice stages (also needs LiveKit vars)
+//	KIITPULSE_LIVEKIT_URL/_KEY/_SECRET  LiveKit SFU for voice stages
+//	KIITPULSE_REVIEWER_EMAIL/_OTP  Play-review sign-in identity (off by default)
 package main
 
 import (
@@ -20,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,6 +44,13 @@ import (
 )
 
 func main() {
+	// `server healthcheck` probes the local /healthz and exits 0/1.
+	// The runtime image is distroless (no shell, no wget), so the binary
+	// is its own healthcheck for Docker/compose.
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
@@ -149,14 +163,57 @@ func main() {
 		URL:       env("KIITPULSE_LIVEKIT_URL", ""),
 		APIKey:    env("KIITPULSE_LIVEKIT_KEY", ""),
 		APISecret: env("KIITPULSE_LIVEKIT_SECRET", ""),
+		Enabled:   os.Getenv("KIITPULSE_VOICE_ENABLED") == "1",
 	}
-	if voiceCfg.Configured() {
+	switch {
+	case voiceCfg.VoiceEnabled():
 		log.Info("voice enabled", "url", voiceCfg.URL)
-	} else {
-		log.Warn("voice disabled: set KIITPULSE_LIVEKIT_URL/_KEY/_SECRET to enable stages")
+	case voiceCfg.Enabled:
+		log.Warn("KIITPULSE_VOICE_ENABLED=1 but LiveKit is not configured: voice stages stay off until KIITPULSE_LIVEKIT_URL/_KEY/_SECRET are set")
+	case voiceCfg.Configured():
+		log.Warn("LiveKit is configured but KIITPULSE_VOICE_ENABLED is not 1: voice stages are off (safe default until voice is device-verified)")
+	default:
+		log.Info("voice stages off: set KIITPULSE_VOICE_ENABLED=1 and KIITPULSE_LIVEKIT_URL/_KEY/_SECRET to enable")
+	}
+
+	reviewer, err := auth.NewReviewerAccess(
+		os.Getenv("KIITPULSE_REVIEWER_EMAIL"),
+		os.Getenv("KIITPULSE_REVIEWER_OTP"),
+	)
+	if err != nil {
+		// Half-configured reviewer access is a security bug, not a warning.
+		log.Error("reviewer access config", "err", err)
+		os.Exit(1)
+	}
+	if reviewer.Enabled() {
+		log.Warn("Play reviewer sign-in is ENABLED for one reserved roll; rotate/unset KIITPULSE_REVIEWER_OTP after review",
+			"email", reviewer.Email)
+	}
+
+	devAuth := os.Getenv("KIITPULSE_AUTH_DEV_MODE") == "1"
+	mailer := auth.SMTPMailer(
+		env("KIITPULSE_SMTP_HOST", ""), env("KIITPULSE_SMTP_PORT", ""),
+		env("KIITPULSE_SMTP_USER", ""), env("KIITPULSE_SMTP_PASS", ""),
+		env("KIITPULSE_SMTP_FROM", ""),
+	)
+	if devAuth {
+		log.Warn("KIITPULSE_AUTH_DEV_MODE is ON: sign-in codes are returned in API responses. Never run this in production.")
+	} else if mailer == nil {
+		log.Warn("no SMTP configured and dev auth off: sign-in will return 503 until KIITPULSE_SMTP_* is set")
+	}
+	moderators := map[string]bool{}
+	for _, roll := range strings.Split(os.Getenv("KIITPULSE_MODERATOR_ROLLS"), ",") {
+		if roll = strings.TrimSpace(roll); roll != "" {
+			moderators[roll] = true
+		}
 	}
 
 	router := api.NewRouter(api.Deps{
+		OTP:         auth.NewOTPStore(rdb, secret),
+		Mailer:      mailer,
+		DevAuth:     devAuth,
+		Moderators:  moderators,
+		Reviewer:    reviewer,
 		Log:         log,
 		Auth:        authSvc,
 		Radar:       store,
@@ -245,4 +302,21 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// healthcheck GETs /healthz on the configured listen port.
+func healthcheck() int {
+	addr := env("KIITPULSE_ADDR", ":8080")
+	// Take the part after the last colon (":8080" or "127.0.0.1:8080").
+	port := addr[strings.LastIndex(addr, ":"):]
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://127.0.0.1" + port + "/healthz")
+	if err != nil {
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }

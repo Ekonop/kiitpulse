@@ -24,6 +24,20 @@ Future<void> settle(WidgetTester tester, [int ms = 700]) async {
 }
 
 void main() {
+  /// Full OTP gate: email, agree to rules, request code, enter demo code.
+  Future<void> signInThroughGate(WidgetTester tester) async {
+    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    await tester.tap(find.text('Email me a code'));
+    await settle(tester);
+    expect(find.textContaining('Demo mode: your code is 000000'),
+        findsOneWidget);
+    await tester.enterText(find.byType(TextField), '000000');
+    await tester.tap(find.text('Enter the campus radar'));
+    await settle(tester);
+  }
+
   Widget harness({PulseGateway? gateway}) => ProviderScope(
         overrides: [
           if (gateway != null) pulseGatewayProvider.overrideWithValue(gateway),
@@ -49,7 +63,9 @@ void main() {
     expect(find.text('KIITPulse'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField), 'someone@gmail.com');
-    await tester.tap(find.text('Enter the campus radar'));
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    await tester.tap(find.text('Email me a code'));
     await settle(tester);
 
     // Still on the gate, and told why.
@@ -61,9 +77,7 @@ void main() {
     await tester.pumpWidget(harness());
     await settle(tester);
 
-    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
-    await tester.tap(find.text('Enter the campus radar'));
-    await settle(tester);
+    await signInThroughGate(tester);
 
     // Radar header and at least one seeded topic.
     expect(find.text('KIIT CAMPUS RADAR'), findsOneWidget);
@@ -73,9 +87,7 @@ void main() {
   testWidgets('opening a topic shows the chat composer', (tester) async {
     await tester.pumpWidget(harness());
     await settle(tester);
-    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
-    await tester.tap(find.text('Enter the campus radar'));
-    await settle(tester);
+    await signInThroughGate(tester);
 
     await tester.tap(find.textContaining('#Campus15-DSA-Viva'));
     await settle(tester);
@@ -91,9 +103,7 @@ void main() {
   testWidgets('sending a message renders it optimistically', (tester) async {
     await tester.pumpWidget(harness());
     await settle(tester);
-    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
-    await tester.tap(find.text('Enter the campus radar'));
-    await settle(tester);
+    await signInThroughGate(tester);
     await tester.tap(find.textContaining('#Campus15-DSA-Viva'));
     await settle(tester);
 
@@ -117,9 +127,7 @@ void main() {
   testWidgets('passport renders foil badges', (tester) async {
     await tester.pumpWidget(harness());
     await settle(tester);
-    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
-    await tester.tap(find.text('Enter the campus radar'));
-    await settle(tester);
+    await signInThroughGate(tester);
 
     // Earn a badge the way a student does: by sending something.
     await tester.tap(find.textContaining('#Campus15-DSA-Viva'));
@@ -155,9 +163,7 @@ void main() {
     // a specific event would be a credential nobody verified.
     await tester.pumpWidget(harness());
     await settle(tester);
-    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
-    await tester.tap(find.text('Enter the campus radar'));
-    await settle(tester);
+    await signInThroughGate(tester);
     await tester.tap(find.text('PASSPORT'));
     await settle(tester);
 
@@ -176,9 +182,7 @@ void main() {
 
     await tester.pumpWidget(harness(gateway: emptyGateway));
     await settle(tester);
-    await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
-    await tester.tap(find.text('Enter the campus radar'));
-    await settle(tester);
+    await signInThroughGate(tester);
 
     await tester.tap(find.text('PASSPORT'));
     await settle(tester);

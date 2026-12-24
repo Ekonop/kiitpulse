@@ -119,6 +119,19 @@ class PassportScreen extends ConsumerWidget {
                 ),
               ),
             ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 40),
+                child: TextButton(
+                  onPressed: () => _confirmDelete(context, ref),
+                  child: Text(
+                    'Delete my data',
+                    style: PulseType.body(12)
+                        .copyWith(color: PulsePalette.coralStage),
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -277,4 +290,40 @@ class _EmptyPassport extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _confirmDelete(BuildContext context, WidgetRef ref) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Delete your data?'),
+      content: const Text(
+        'This deletes your activity counters, passport badges, block list '
+        'and zone presence from the server, then signs you out. Messages '
+        'already in rooms vanish within 24 hours either way.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  try {
+    await ref.read(pulseGatewayProvider).deleteAccount();
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not delete. Try again.')),
+      );
+    }
+    return;
+  }
+  ref.read(authControllerProvider.notifier).signOut();
 }

@@ -9,6 +9,7 @@ import 'package:kiit_ui/kiit_ui.dart';
 import '../../voice_room/presentation/pinned_voice_banner.dart';
 import '../../voice_room/presentation/voice_providers.dart';
 import '../../voice_room/presentation/voice_stage_sheet.dart';
+import '../../../core/auth/auth_controller.dart';
 import '../../../core/providers.dart';
 import 'chat_providers.dart';
 import 'widgets/message_bubble.dart';
@@ -56,7 +57,14 @@ class _TopicRoomScreenState extends ConsumerState<TopicRoomScreen> {
   Widget build(BuildContext context) {
     final chat = ref.watch(topicChatProvider(widget.topic.id));
     final stage = ref.watch(voiceStageProvider(widget.topic.id));
-    final hasStage = widget.topic.hasActiveVoiceStage || stage.isConnected;
+    // Voice exists only if the deployment says so. While the config is
+    // loading we show no voice UI at all rather than a join button that
+    // might turn out to be dead; a failed fetch resolves to off.
+    final config = ref.watch(serverConfigProvider);
+    final voiceEnabled = config.valueOrNull?.voiceEnabled ?? false;
+    final voiceKnown = config.hasValue;
+    final hasStage =
+        voiceEnabled && (widget.topic.hasActiveVoiceStage || stage.joined);
 
     return Scaffold(
       appBar: _RoomAppBar(topic: widget.topic),
@@ -72,7 +80,11 @@ class _TopicRoomScreenState extends ConsumerState<TopicRoomScreen> {
               onToggleCollapsed: () =>
                   setState(() => _bannerCollapsed = !_bannerCollapsed),
               onExpand: () => showVoiceStageSheet(context, widget.topic),
-            ),
+            )
+          else if (voiceKnown && voiceEnabled)
+            _VoiceEntryStrip(topicId: widget.topic.id)
+          else if (voiceKnown)
+            const _VoiceOffStrip(),
           Expanded(
             child: chat.when(
               loading: () => const _ChatLoading(),
@@ -102,6 +114,44 @@ class _TopicRoomScreenState extends ConsumerState<TopicRoomScreen> {
                       onRetry: () => ref
                           .read(topicChatProvider(widget.topic.id).notifier)
                           .retry(message.id),
+                      onReport: _isMine(ref, message)
+                          ? null
+                          : (reason) async {
+                              final ok = await ref
+                                  .read(
+                                    topicChatProvider(widget.topic.id).notifier,
+                                  )
+                                  .report(message, reason);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    ok
+                                        ? 'Report sent. Moderators will review it.'
+                                        : 'Could not send the report. Try again.',
+                                  ),
+                                ),
+                              );
+                            },
+                      onBlock: _isMine(ref, message)
+                          ? null
+                          : () async {
+                              final ok = await ref
+                                  .read(
+                                    topicChatProvider(widget.topic.id).notifier,
+                                  )
+                                  .block(message.senderRoll);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    ok
+                                        ? 'Blocked ${message.senderRoll}.'
+                                        : 'Could not block. Try again.',
+                                  ),
+                                ),
+                              );
+                            },
                     );
                   },
                 );
@@ -118,6 +168,11 @@ class _TopicRoomScreenState extends ConsumerState<TopicRoomScreen> {
       ),
     );
   }
+}
+
+bool _isMine(WidgetRef ref, EphemeralMessage message) {
+  final session = ref.read(currentSessionProvider);
+  return session != null && session.rollNumber == message.senderRoll;
 }
 
 class _RoomAppBar extends StatelessWidget implements PreferredSizeWidget {
@@ -150,9 +205,9 @@ class _RoomAppBar extends StatelessWidget implements PreferredSizeWidget {
                   '#${topic.title}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: PulseType.display(15.5).copyWith(
-                    color: PulsePalette.textPrimary,
-                  ),
+                  style: PulseType.display(
+                    15.5,
+                  ).copyWith(color: PulsePalette.textPrimary),
                 ),
               ),
               const SizedBox(width: 8),
@@ -164,9 +219,9 @@ class _RoomAppBar extends StatelessWidget implements PreferredSizeWidget {
             '${topic.zone.label} · disappears 24h after the last reply',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: PulseType.body(10.5).copyWith(
-              color: PulsePalette.textTertiary,
-            ),
+            style: PulseType.body(
+              10.5,
+            ).copyWith(color: PulsePalette.textTertiary),
           ),
         ],
       ),
@@ -204,10 +259,15 @@ class _ChatLoading extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 14),
             child: Row(
-              mainAxisAlignment:
-                  i.isEven ? MainAxisAlignment.end : MainAxisAlignment.start,
+              mainAxisAlignment: i.isEven
+                  ? MainAxisAlignment.end
+                  : MainAxisAlignment.start,
               children: [
-                ShimmerBox(width: 120 + (i * 37).toDouble(), height: 34, radius: 10),
+                ShimmerBox(
+                  width: 120 + (i * 37).toDouble(),
+                  height: 34,
+                  radius: 10,
+                ),
               ],
             ),
           ),
@@ -227,20 +287,25 @@ class _EmptyChat extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.forum_outlined,
-                size: 30, color: PulsePalette.textTertiary),
+            const Icon(
+              Icons.forum_outlined,
+              size: 30,
+              color: PulsePalette.textTertiary,
+            ),
             const SizedBox(height: 14),
             Text(
               'Nobody has said anything yet',
-              style: PulseType.display(15)
-                  .copyWith(color: PulsePalette.textPrimary),
+              style: PulseType.display(
+                15,
+              ).copyWith(color: PulsePalette.textPrimary),
             ),
             const SizedBox(height: 6),
             Text(
               'Say the first thing. This room clears itself once it goes cold.',
               textAlign: TextAlign.center,
-              style: PulseType.body(12.5)
-                  .copyWith(color: PulsePalette.textTertiary),
+              style: PulseType.body(
+                12.5,
+              ).copyWith(color: PulsePalette.textTertiary),
             ),
           ],
         ),
@@ -265,15 +330,17 @@ class _ChatError extends StatelessWidget {
           children: [
             Text(
               'Could not load this room',
-              style: PulseType.display(15)
-                  .copyWith(color: PulsePalette.textPrimary),
+              style: PulseType.display(
+                15,
+              ).copyWith(color: PulsePalette.textPrimary),
             ),
             const SizedBox(height: 6),
             Text(
               '$error',
               textAlign: TextAlign.center,
-              style: PulseType.body(12)
-                  .copyWith(color: PulsePalette.textTertiary),
+              style: PulseType.body(
+                12,
+              ).copyWith(color: PulsePalette.textTertiary),
             ),
             const SizedBox(height: 16),
             OutlinedButton(
@@ -319,8 +386,8 @@ class _ReconnectBannerState extends ConsumerState<_ReconnectBanner> {
         .read(pulseGatewayProvider)
         .watchSocketStatus(widget.topicId)
         .listen((s) {
-      if (mounted && s != _state) setState(() => _state = s);
-    });
+          if (mounted && s != _state) setState(() => _state = s);
+        });
   }
 
   @override
@@ -331,7 +398,8 @@ class _ReconnectBannerState extends ConsumerState<_ReconnectBanner> {
 
   @override
   Widget build(BuildContext context) {
-    final down = _state == SocketStatus.disconnected ||
+    final down =
+        _state == SocketStatus.disconnected ||
         _state == SocketStatus.connecting;
 
     return AnimatedSize(
@@ -343,8 +411,7 @@ class _ReconnectBannerState extends ConsumerState<_ReconnectBanner> {
           : Container(
               width: double.infinity,
               color: PulsePalette.amberWarn.withValues(alpha: 0.12),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -369,6 +436,86 @@ class _ReconnectBannerState extends ConsumerState<_ReconnectBanner> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// Voice is enabled on this deployment but nobody is on stage yet: a real
+/// join button, wired to the same listener flow as an active stage.
+class _VoiceEntryStrip extends ConsumerWidget {
+  const _VoiceEntryStrip({required this.topicId});
+
+  final String topicId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+      decoration: const BoxDecoration(
+        color: PulsePalette.elevatedSurface,
+        border: Border(bottom: BorderSide(color: PulsePalette.borderGrey)),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.graphic_eq_rounded,
+            size: 16,
+            color: PulsePalette.textSecondary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Voice stage',
+              style: PulseType.body(
+                12,
+              ).copyWith(color: PulsePalette.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => ref
+                .read(voiceStageProvider(topicId).notifier)
+                .joinAsListener(topicId),
+            child: const Text('Join to listen'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Voice is gated off on this deployment. Say so plainly; a disabled-looking
+/// join button would still promise a feature that does not exist here.
+class _VoiceOffStrip extends StatelessWidget {
+  const _VoiceOffStrip();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: const BoxDecoration(
+        color: PulsePalette.elevatedSurface,
+        border: Border(bottom: BorderSide(color: PulsePalette.borderGrey)),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.mic_off_outlined,
+            size: 15,
+            color: PulsePalette.textTertiary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Voice stages are off on this deployment',
+              style: PulseType.body(
+                11.5,
+              ).copyWith(color: PulsePalette.textTertiary),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/kiitpulse/backend/auth"
@@ -27,7 +28,8 @@ func newTestRouter(t *testing.T) (http.Handler, *auth.Service) {
 	if err != nil {
 		t.Fatalf("auth service: %v", err)
 	}
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"}) // nothing listens here
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	log := slog.New(slog.NewTextHandler(io_discard{}, nil))
 
 	return NewRouter(Deps{
@@ -37,6 +39,8 @@ func newTestRouter(t *testing.T) (http.Handler, *auth.Service) {
 		Hub:         chat.NewHub(log),
 		Redis:       rdb,
 		AllowOrigin: "*",
+		OTP:         auth.NewOTPStore(rdb, "0123456789abcdef0123456789abcdef"),
+		DevAuth:     true,
 	}), svc
 }
 
@@ -95,10 +99,37 @@ func TestSignInRejectsNonCampusEmail(t *testing.T) {
 func TestSignInIssuesSessionForCampusEmail(t *testing.T) {
 	r, svc := newTestRouter(t)
 
+	// Email alone must not issue a session: roll numbers are public.
 	body := strings.NewReader(`{"email":"241551058@kiit.ac.in"}`)
 	req := httptest.NewRequest(http.MethodPost, "/auth/signin", body)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("email-only signin status = %d, want 401", w.Code)
+	}
+
+	// Request a code (dev auth returns it), then exchange it.
+	body = strings.NewReader(`{"email":"241551058@kiit.ac.in"}`)
+	req = httptest.NewRequest(http.MethodPost, "/auth/otp/request", body)
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("otp request status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var otpResp struct {
+		DevCode string `json:"dev_code"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &otpResp)
+	if otpResp.DevCode == "" {
+		t.Fatal("dev auth did not return a code")
+	}
+
+	body = strings.NewReader(`{"email":"241551058@kiit.ac.in","code":"` + otpResp.DevCode + `"}`)
+	req = httptest.NewRequest(http.MethodPost, "/auth/signin", body)
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
@@ -144,6 +175,10 @@ func TestProtectedRoutesRequireSession(t *testing.T) {
 		{http.MethodGet, "/voice/stage/t1"},
 		{http.MethodGet, "/topics/t1/messages"},
 		{http.MethodGet, "/passport/241551058"},
+		{http.MethodPost, "/moderation/report"},
+		{http.MethodPost, "/moderation/block"},
+		{http.MethodGet, "/moderation/blocks"},
+		{http.MethodDelete, "/account"},
 	}
 
 	for _, route := range protected {
@@ -253,8 +288,10 @@ func newVoiceRouter(t *testing.T) (http.Handler, *auth.Service) {
 			URL:       "wss://voice.example.test",
 			APIKey:    "key",
 			APISecret: "secret-that-is-long-enough-to-sign-tokens",
+			Enabled:   true,
 		},
-		Stage: stage.New(),
+		Stage:      stage.New(),
+		Moderators: map[string]bool{"241551058": true},
 	}), svc
 }
 
@@ -309,7 +346,7 @@ func TestListenerTokenIsIssuedWithoutPublish(t *testing.T) {
 	}
 }
 
-func TestSpeakerRouteRefusesPromotingOthers(t *testing.T) {
+func TestModeratorCanPromoteOthers(t *testing.T) {
 	r, svc := newVoiceRouter(t)
 	token, _, _ := svc.Issue(domainStudent("241551058"))
 
@@ -320,14 +357,16 @@ func TestSpeakerRouteRefusesPromotingOthers(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d; any client could promote anyone to speaker", w.Code)
+	// 241551058 is the configured moderator in newVoiceRouter.
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d; a moderator should be able to promote a student", w.Code)
 	}
 }
 
-func TestSelfPromotionThenSpeakerTokenSucceeds(t *testing.T) {
-	// The full happy path: the student takes a speaker slot, then the token
-	// endpoint grants publish.
+func TestModeratorPromotionThenSpeakerTokenSucceeds(t *testing.T) {
+	// The full happy path: a moderator grants a speaker slot (here to
+	// themselves, as the configured moderator), then the token endpoint
+	// grants publish.
 	r, svc := newVoiceRouter(t)
 	token, _, _ := svc.Issue(domainStudent("241551058"))
 
@@ -355,5 +394,19 @@ func TestSelfPromotionThenSpeakerTokenSucceeds(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if resp["publish"] != true {
 		t.Errorf("publish = %v, want true after a speaker grant", resp["publish"])
+	}
+}
+
+func TestNonModeratorCannotSelfPromote(t *testing.T) {
+	r, svc := newVoiceRouter(t)
+	token, _, _ := svc.Issue(domainStudent("241551059"))
+	body := strings.NewReader(`{"roll":"241551059"}`)
+	req := httptest.NewRequest(http.MethodPost, "/voice/stage/t1/speakers", body)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d; a non-moderator granted themselves a speaker slot", w.Code)
 	}
 }

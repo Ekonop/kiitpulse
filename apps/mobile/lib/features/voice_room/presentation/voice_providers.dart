@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kiit_api_client/kiit_api_client.dart';
 import 'package:kiit_contracts/kiit_contracts.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
@@ -32,6 +33,7 @@ class VoiceStageState {
     this.participants = const [],
     this.activeSpeakerId,
     this.joined = false,
+    this.voiceEnabled,
   });
 
   final bool isConnected;
@@ -44,16 +46,24 @@ class VoiceStageState {
   /// seeing the banner attached to the topic).
   final bool joined;
 
+  /// Deployment voice gate, as reported by `GET /config`.
+  /// Null = not known yet; the UI shows no voice controls until it is
+  /// known, and treats false (or a failed fetch) as off.
+  final bool? voiceEnabled;
+
   List<VoiceParticipant> get speakers => participants
-      .where((p) => p.role == StageRole.speaker || p.role == StageRole.moderator)
+      .where(
+        (p) => p.role == StageRole.speaker || p.role == StageRole.moderator,
+      )
       .toList();
 
-  List<VoiceParticipant> get handRaised => participants
-      .where((p) => p.role == StageRole.handRaised)
-      .toList();
+  List<VoiceParticipant> get handRaised =>
+      participants.where((p) => p.role == StageRole.handRaised).toList();
 
   int get listenerCount => participants
-      .where((p) => p.role == StageRole.listener || p.role == StageRole.handRaised)
+      .where(
+        (p) => p.role == StageRole.listener || p.role == StageRole.handRaised,
+      )
       .length;
 
   VoiceStageState copyWith({
@@ -63,6 +73,7 @@ class VoiceStageState {
     List<VoiceParticipant>? participants,
     String? activeSpeakerId,
     bool? joined,
+    bool? voiceEnabled,
     bool clearActiveSpeaker = false,
   }) {
     return VoiceStageState(
@@ -70,16 +81,18 @@ class VoiceStageState {
       isMuted: isMuted ?? this.isMuted,
       role: role ?? this.role,
       participants: participants ?? this.participants,
-      activeSpeakerId:
-          clearActiveSpeaker ? null : (activeSpeakerId ?? this.activeSpeakerId),
+      activeSpeakerId: clearActiveSpeaker
+          ? null
+          : (activeSpeakerId ?? this.activeSpeakerId),
       joined: joined ?? this.joined,
+      voiceEnabled: voiceEnabled ?? this.voiceEnabled,
     );
   }
 }
 
 class VoiceStageController extends StateNotifier<VoiceStageState> {
   VoiceStageController(this._ref, this.topicId)
-      : super(const VoiceStageState()) {
+    : super(const VoiceStageState()) {
     _sub = _ref.read(pulseGatewayProvider).watchStage(topicId).listen(_onStage);
   }
 
@@ -93,13 +106,15 @@ class VoiceStageController extends StateNotifier<VoiceStageState> {
     final me = session == null
         ? null
         : participants
-            .where((p) => p.displayRoll == session.rollNumber)
-            .firstOrNull;
+              .where((p) => p.displayRoll == session.rollNumber)
+              .firstOrNull;
 
     // Animate a rotating "active speaker" so audio meters move even when the
     // SDK has not reported a speaker change yet.
     final speakers = participants
-        .where((p) => p.role == StageRole.speaker || p.role == StageRole.moderator)
+        .where(
+          (p) => p.role == StageRole.speaker || p.role == StageRole.moderator,
+        )
         .toList();
     final active = speakers.isEmpty
         ? null
@@ -128,8 +143,28 @@ class VoiceStageController extends StateNotifier<VoiceStageState> {
     if (state.joined) return;
     try {
       final gateway = _ref.read(pulseGatewayProvider);
-      final stageToken =
-          await gateway.mintStageToken(topicId: topicId, asSpeaker: false);
+      // The gate is the server's call. A failed config fetch reads as off:
+      // no mint, no roster join, no pretending.
+      ServerConfig config;
+      try {
+        config = await gateway.fetchServerConfig();
+      } catch (_) {
+        config = ServerConfig.off;
+      }
+      if (!mounted) return;
+      if (!config.voiceEnabled) {
+        state = state.copyWith(
+          isConnected: false,
+          joined: false,
+          voiceEnabled: false,
+        );
+        return;
+      }
+      state = state.copyWith(voiceEnabled: true);
+      final stageToken = await gateway.mintStageToken(
+        topicId: topicId,
+        asSpeaker: false,
+      );
       // Tell the server we are on the stage. This is what puts us on the
       // roster and scores the voice join; without it the stage looks empty to
       // everyone else and the radar never learns anyone is talking.
@@ -238,10 +273,9 @@ class VoiceStageController extends StateNotifier<VoiceStageState> {
       role: raised ? StageRole.listener : StageRole.handRaised,
     );
     try {
-      await _ref.read(pulseGatewayProvider).setHandRaised(
-            topicId: topicId,
-            raised: !raised,
-          );
+      await _ref
+          .read(pulseGatewayProvider)
+          .setHandRaised(topicId: topicId, raised: !raised);
     } catch (_) {
       if (!mounted) return;
       // Roll back so the UI never claims a state the server rejected.
@@ -291,5 +325,17 @@ class VoiceStageController extends StateNotifier<VoiceStageState> {
 
 final voiceStageProvider = StateNotifierProvider.autoDispose
     .family<VoiceStageController, VoiceStageState, String>((ref, topicId) {
-  return VoiceStageController(ref, topicId);
+      return VoiceStageController(ref, topicId);
+    });
+
+/// Deployment feature flags (`GET /config`), fetched once per app run.
+///
+/// Errors resolve to [ServerConfig.off]: if we cannot prove voice exists
+/// on this deployment, the UI must not offer it.
+final serverConfigProvider = FutureProvider<ServerConfig>((ref) async {
+  try {
+    return await ref.read(pulseGatewayProvider).fetchServerConfig();
+  } catch (_) {
+    return ServerConfig.off;
+  }
 });

@@ -113,6 +113,7 @@ page, not the app's.
 ```bash
 # Redis is required for the radar (it *is* the radar).
 export KIITPULSE_JWT_SECRET="$(head -c 32 /dev/urandom | base64)"
+export KIITPULSE_AUTH_DEV_MODE=1   # local only: OTP code returned by the API
 make run          # terminal 1
 make live         # terminal 2
 ```
@@ -136,9 +137,9 @@ make test     # tests only
 
 | Area | Status |
 |---|---|
-| Go backend | 64 tests, `-race` clean |
+| Go backend | tests incl. OTP + moderation, `-race` clean |
 | Dart packages | 34 tests (18 client + 16 contracts) |
-| Flutter app | 17 tests, `flutter analyze` clean |
+| Flutter app | 22 tests, `flutter analyze` clean |
 | End-to-end flow | `integration/e2e_flow.py` against a real server + real Redis: sign in → create topic → radar ranks it → WebSocket message → persisted → replayed over REST → radar velocity rises → reaction accepted and scored → stage roster lists the joiner → hand-raise persists → passport awards badges |
 | Backend HTTP surface | booted and curl'd: sign-in, 401, 403, 503, 400 paths |
 | Android APK | builds with the location plugin in Kotlin and LiveKit's native WebRTC |
@@ -192,8 +193,9 @@ the same coordinates and assert no two boxes overlap.
 
 ## Known gaps
 
-- **Postgres is written but never executed.** `migrations/001_init.sql` has not
-  run against a live server. Treat it as unverified until it does.
+- **Postgres is not used.** The backend keeps all state in Redis (ephemeral
+  by design); `migrations/001_init.sql` is a schema sketch that has never
+  run. It is not in docker-compose anymore.
 - **No physical-device run.** The Android location plugin compiles and is
   implemented, but has not been exercised on hardware.
 - **Web location is browser-dependent.** The web build has been exercised in
@@ -237,3 +239,26 @@ subscription was only created after history succeeded. It asserts that a failed
 `fetchRecentMessages` still leaves a working live stream. Reverting the fix makes
 it fail with the message *"the live stream must be subscribed even if history
 failed"*.
+
+## Identity and safety (MVP completion)
+
+- Sign-in is OTP-verified: a 6-digit code is emailed to the @kiit.ac.in
+  mailbox (SMTP via `KIITPULSE_SMTP_*`; `KIITPULSE_AUTH_DEV_MODE=1` returns
+  the code in the API response for local dev only). An email address alone
+  never issues a session.
+- UGC safety: long-press a message to report or block its sender. Three
+  distinct reporters auto-hide a message; reports are kept 30 days in Redis
+  (`kiit:mod:reportlog`) for moderators. Speaker slots are granted only by
+  rolls in `KIITPULSE_MODERATOR_ROLLS`.
+- Account/data deletion: Passport → Delete my data (`DELETE /account`).
+- Play launch state and remaining external steps: `docs/PLAY_STORE.md`.
+  Privacy policy draft: `PRIVACY.md`. Store listing draft:
+  `docs/STORE_LISTING.md`.
+- Play reviewer sign-in is env-gated (`KIITPULSE_REVIEWER_EMAIL` +
+  `KIITPULSE_REVIEWER_OTP`, off by default, rate-limited, audit-logged):
+  reviewers cannot receive @kiit.ac.in mail. See `docs/DEPLOY.md`.
+- Voice stages are gated off by default (`KIITPULSE_VOICE_ENABLED=1`
+  plus LiveKit vars to enable; `GET /config` tells the client, which
+  says so honestly instead of offering a dead join button). Production
+  deployment package: `infra/docker-compose.prod.yml`, runbook
+  `docs/DEPLOY.md`.

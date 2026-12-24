@@ -80,10 +80,7 @@ abstract interface class PulseGateway {
   Future<void> leaveStage(String topicId);
 
   /// Raise / lower a hand on a stage.
-  Future<void> setHandRaised({
-    required String topicId,
-    required bool raised,
-  });
+  Future<void> setHandRaised({required String topicId, required bool raised});
 
   /// Who is on the stage right now.
   Stream<List<VoiceParticipant>> watchStage(String topicId);
@@ -94,10 +91,59 @@ abstract interface class PulseGateway {
 
   // ---- Session -----------------------------------------------------------
 
-  /// Verify an @kiit.ac.in identity and return a session token.
-  Future<Session> signIn(String email);
+  /// Ask the server to email a one-time code to a campus address.
+  /// In demo/dev deployments the challenge carries the code so the UI can
+  /// show it; in production [OtpChallenge.devCode] is always null.
+  Future<OtpChallenge> requestOtp(String email);
+
+  /// Exchange email + one-time code for a session. An email alone is not
+  /// proof of identity: roll numbers are public.
+  Future<Session> signIn(String email, String code);
+
+  // ---- Moderation --------------------------------------------------------
+
+  /// Report a message. Three distinct reporters auto-hide it server-side.
+  Future<void> reportMessage({
+    required String topicId,
+    required String messageId,
+    required String reportedRoll,
+    required String reason,
+  });
+
+  /// Block a student: their messages stop reaching this client.
+  Future<void> blockUser(String roll);
+
+  Future<void> unblockUser(String roll);
+
+  Future<Set<String>> fetchBlockedRolls();
+
+  /// Delete this student's server-side data (activity, blocks, presence).
+  Future<void> deleteAccount();
+
+  // ---- Server config -----------------------------------------------------
+
+  /// Feature flags from the deployment (`GET /config`).
+  ///
+  /// Voice is the flag that matters: stages exist only when the operator
+  /// enabled them AND LiveKit is configured. Callers must treat a failed
+  /// fetch as voice-off — the safe default is no voice UI, never a dead
+  /// join button.
+  Future<ServerConfig> fetchServerConfig();
 
   void dispose();
+}
+
+/// Deployment feature flags, as reported by `GET /config`.
+class ServerConfig {
+  const ServerConfig({required this.voiceEnabled});
+
+  /// Safe default when the config cannot be fetched.
+  static const off = ServerConfig(voiceEnabled: false);
+
+  final bool voiceEnabled;
+
+  factory ServerConfig.fromJson(Map<String, dynamic> json) =>
+      ServerConfig(voiceEnabled: json['voice_enabled'] as bool? ?? false);
 }
 
 /// The authenticated student.
@@ -117,4 +163,14 @@ class Session {
   final DateTime expiresAt;
 
   bool get isValid => DateTime.now().isBefore(expiresAt);
+}
+
+/// A pending sign-in code.
+class OtpChallenge {
+  const OtpChallenge({required this.expiresIn, this.devCode});
+
+  final Duration expiresIn;
+
+  /// Only set by demo/dev deployments with no mailbox. Never in production.
+  final String? devCode;
 }

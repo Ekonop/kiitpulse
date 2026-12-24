@@ -19,6 +19,7 @@ import (
 	"github.com/kiitpulse/backend/campus"
 	"github.com/kiitpulse/backend/chat"
 	"github.com/kiitpulse/backend/domain"
+	"github.com/kiitpulse/backend/moderation"
 	"github.com/kiitpulse/backend/passport"
 	"github.com/kiitpulse/backend/radar"
 	"github.com/kiitpulse/backend/stage"
@@ -49,6 +50,23 @@ type Deps struct {
 	Stage *stage.Registry
 	// Passport awards badges from observed activity.
 	Passport *passport.Tracker
+	// OTP verifies mailbox ownership before a session is issued. Required
+	// for sign-in; when nil, sign-in is refused rather than unverified.
+	OTP *auth.OTPStore
+	// Mailer delivers OTP codes. Nil + DevAuth false = sign-in unavailable
+	// (503), never silently unverified.
+	Mailer auth.Mailer
+	// DevAuth returns the OTP in the response for local development only.
+	// Set from KIITPULSE_AUTH_DEV_MODE; must never be on in production.
+	DevAuth bool
+	// Moderation is the report/block store. Built from Redis when nil.
+	Moderation *moderation.Store
+	// Moderators are rolls allowed to grant speaker slots and review
+	// reports, from KIITPULSE_MODERATOR_ROLLS.
+	Moderators map[string]bool
+	// Reviewer is the env-gated Play-review sign-in path. Zero value =
+	// disabled; see auth.ReviewerAccess for the safety properties.
+	Reviewer auth.ReviewerAccess
 }
 
 // serveWeb serves the built Flutter app at / and keeps unknown paths on the
@@ -89,6 +107,9 @@ func NewRouter(d Deps) *gin.Engine {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	if d.Moderation == nil && d.Redis != nil {
+		d.Moderation = moderation.NewStore(d.Redis)
+	}
 	gin.SetMode(gin.ReleaseMode)
 
 	r := gin.New()
@@ -96,10 +117,33 @@ func NewRouter(d Deps) *gin.Engine {
 	r.Use(requestLogger(d.Log))
 	r.Use(cors(d.AllowOrigin))
 
+	// voiceOff answers honestly when the voice gate is closed. Roster and
+	// hand-raise state for a stage nobody can hear would be theatre.
+	voiceOff := func(c *gin.Context) bool {
+		if d.Voice.VoiceEnabled() {
+			return false
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "voice stages are not enabled on this deployment",
+			"code":  "VOICE_DISABLED",
+		})
+		return true
+	}
+
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"status":  "ok",
 			"sockets": d.Hub.ClientCount(),
+		})
+	})
+
+	// Server feature flags the client renders honestly. Public and
+	// secret-free by design: it says whether voice stages exist on this
+	// deployment, nothing about how they are configured. The client must
+	// treat a failed/absent config as "voice off" (safe default).
+	r.GET("/config", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"voice_enabled": d.Voice.VoiceEnabled(),
 		})
 	})
 
@@ -110,7 +154,7 @@ func NewRouter(d Deps) *gin.Engine {
 	// ---- auth ----------------------------------------------------------
 	r.GET("/ws/topics/:topicID", webSocketRoute(d))
 
-	r.POST("/auth/signin", func(c *gin.Context) {
+	r.POST("/auth/otp/request", func(c *gin.Context) {
 		var body struct {
 			Email string `json:"email"`
 		}
@@ -118,26 +162,125 @@ func NewRouter(d Deps) *gin.Engine {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "expected {\"email\":\"...\"}"})
 			return
 		}
-
 		student, err := auth.StudentFromEmail(body.Email)
 		if err != nil {
-			switch {
-			case errors.Is(err, auth.ErrNotCampus):
-				c.JSON(http.StatusForbidden, gin.H{
-					"error": "only verified @kiit.ac.in student accounts are permitted",
-					"code":  "KIIT_DOMAIN_REQUIRED",
-				})
-			case errors.Is(err, auth.ErrInvalidRoll):
-				c.JSON(http.StatusForbidden, gin.H{
-					"error": "use your roll number as the email local part, e.g. 241551058@kiit.ac.in",
-					"code":  "KIIT_ROLL_INVALID",
-				})
-			default:
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "sign-in failed"})
-			}
+			writeStudentError(c, err)
 			return
 		}
+		// Play reviewer identity: no mailbox exists, so no mail is sent.
+		// The response shape and resend cooldown are identical to a normal
+		// request so the endpoint does not reveal which address is the
+		// reviewer. The code itself comes from Play App Access notes.
+		if d.Reviewer.IsReviewer(student.Email) {
+			if d.OTP == nil {
+				c.JSON(http.StatusServiceUnavailable, gin.H{
+					"error": "sign-in codes are not configured on this deployment",
+					"code":  "OTP_DELIVERY_NOT_CONFIGURED",
+				})
+				return
+			}
+			if err := d.OTP.ClaimResendCooldown(c.Request.Context(), student.Email); err != nil {
+				if errors.Is(err, auth.ErrOTPTooMany) {
+					c.JSON(http.StatusTooManyRequests, gin.H{
+						"error": "a code was just sent; wait a minute before asking again",
+						"code":  "OTP_RESEND_TOO_SOON",
+					})
+					return
+				}
+				d.Log.Error("auth: reviewer otp request", "err", err)
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not send a sign-in code"})
+				return
+			}
+			d.Log.Warn("auth: reviewer code requested", "email", student.Email)
+			c.JSON(http.StatusOK, gin.H{"sent": true, "expires_in": int(auth.OTPTTL.Seconds())})
+			return
+		}
+		if d.OTP == nil || (d.Mailer == nil && !d.DevAuth) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error": "sign-in codes are not configured on this deployment",
+				"code":  "OTP_DELIVERY_NOT_CONFIGURED",
+			})
+			return
+		}
+		code, err := d.OTP.Request(c.Request.Context(), student.Email)
+		if errors.Is(err, auth.ErrOTPTooMany) {
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error": "a code was just sent; wait a minute before asking again",
+				"code":  "OTP_RESEND_TOO_SOON",
+			})
+			return
+		}
+		if err != nil {
+			d.Log.Error("auth: otp request", "err", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not send a sign-in code"})
+			return
+		}
+		resp := gin.H{"sent": true, "expires_in": int(auth.OTPTTL.Seconds())}
+		if d.DevAuth {
+			// Local development only: no mailbox exists, so the code comes
+			// back in the response and the app shows it. Production must set
+			// SMTP instead; main() refuses DevAuth with a public origin hint.
+			d.Log.Warn("auth: DEV MODE otp issued", "email", student.Email)
+			resp["dev_code"] = code
+		} else if err := d.Mailer(c.Request.Context(), student.Email, code); err != nil {
+			d.Log.Error("auth: otp delivery", "err", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not email your sign-in code"})
+			return
+		}
+		c.JSON(http.StatusOK, resp)
+	})
 
+	r.POST("/auth/signin", func(c *gin.Context) {
+		var body struct {
+			Email string `json:"email"`
+			Code  string `json:"code"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "expected {\"email\":\"...\",\"code\":\"123456\"}"})
+			return
+		}
+		student, err := auth.StudentFromEmail(body.Email)
+		if err != nil {
+			writeStudentError(c, err)
+			return
+		}
+		// The code is the verification. An email address alone proves
+		// nothing: roll numbers are printed on ID cards.
+		if d.OTP == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sign-in is not configured on this deployment"})
+			return
+		}
+		// The reviewer identity accepts only the operator-set reviewer
+		// code, under the same attempt budget as a mailed OTP, and every
+		// attempt is audit-logged. It never falls through to the mailed
+		// code path: no code is ever mailed to that address.
+		if d.Reviewer.IsReviewer(student.Email) {
+			if err := d.OTP.VerifyReviewerCode(c.Request.Context(), d.Reviewer, body.Code); err != nil {
+				d.Log.Warn("auth: reviewer sign-in rejected", "email", student.Email)
+				if errors.Is(err, auth.ErrOTPInvalid) {
+					c.JSON(http.StatusUnauthorized, gin.H{
+						"error": "that code is wrong or expired; request a new one",
+						"code":  "OTP_INVALID",
+					})
+					return
+				}
+				d.Log.Error("auth: reviewer verify", "err", err)
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not verify your code"})
+				return
+			}
+			d.Log.Warn("auth: reviewer sign-in", "email", student.Email)
+		} else if err := d.OTP.Verify(c.Request.Context(), student.Email, body.Code); err != nil {
+			if errors.Is(err, auth.ErrOTPInvalid) {
+				c.JSON(http.StatusUnauthorized, gin.H{
+					"error": "that code is wrong or expired; request a new one",
+					"code":  "OTP_INVALID",
+				})
+				return
+			}
+			d.Log.Error("auth: otp verify", "err", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not verify your code"})
+			return
+		}
 		token, expiresIn, err := d.Auth.Issue(student)
 		if err != nil {
 			d.Log.Error("auth: issue token", "err", err)
@@ -168,6 +311,23 @@ func NewRouter(d Deps) *gin.Engine {
 			d.Log.Error("radar: zone topics", "zone", zone.Key(), "err", err)
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "radar unavailable"})
 			return
+		}
+		// Voice telemetry is only claimed when voice is actually enabled
+		// on this deployment. With the gate off the radar must not draw
+		// live-stage cards for stages nobody can join.
+		if d.Voice.VoiceEnabled() && d.Stage != nil {
+			for i := range topics {
+				members := d.Stage.Members(topics[i].ID)
+				speakers := int32(0)
+				for _, m := range members {
+					if m.Role == domain.StageRoleSpeaker || m.Role == domain.StageRoleModerator {
+						speakers++
+					}
+				}
+				topics[i].ActiveSpeakers = speakers
+				topics[i].ActiveListeners = int32(len(members)) - speakers
+				topics[i].HasActiveVoiceStage = len(members) > 0
+			}
 		}
 		c.JSON(http.StatusOK, topics)
 	})
@@ -271,7 +431,7 @@ func NewRouter(d Deps) *gin.Engine {
 				"ws_url":  "",
 				"room":    voice.RoomName(body.TopicID),
 				"publish": false,
-				"note":    "voice is not configured on this deployment",
+				"note":    "voice stages are not enabled on this deployment",
 			})
 			return
 		}
@@ -292,6 +452,9 @@ func NewRouter(d Deps) *gin.Engine {
 	// Granting a speaker slot. In a full build this is moderator-only; the
 	// gate is here so the boundary exists even before roles ship.
 	authed.POST("/voice/stage/:topicID/speakers", func(c *gin.Context) {
+		if voiceOff(c) {
+			return
+		}
 		topicID := c.Param("topicID")
 		var body struct {
 			Roll string `json:"roll"`
@@ -302,12 +465,13 @@ func NewRouter(d Deps) *gin.Engine {
 		}
 		student := c.MustGet(CtxStudent).(domain.Student)
 
-		// Only the requesting student can be promoted for now: promoting others
-		// needs the moderator role, which does not exist yet. Refusing is better
-		// than shipping a hole where any client can make anyone a speaker.
-		if body.Roll != student.RollNumber {
+		// Only a moderator (KIITPULSE_MODERATOR_ROLLS) may grant a speaker
+		// slot, to anyone including themselves. The previous rule let any
+		// student promote themselves, which made the hand-raise queue and
+		// the publish grant decorative.
+		if !d.Moderators[student.RollNumber] {
 			c.JSON(http.StatusForbidden, gin.H{
-				"error": "promoting another student requires the moderator role",
+				"error": "promoting a student requires the moderator role",
 				"code":  "MODERATOR_REQUIRED",
 			})
 			return
@@ -321,6 +485,9 @@ func NewRouter(d Deps) *gin.Engine {
 	})
 
 	authed.POST("/voice/hand-raise", func(c *gin.Context) {
+		if voiceOff(c) {
+			return
+		}
 		var body struct {
 			TopicID string `json:"topic_id"`
 			Raised  bool   `json:"raised"`
@@ -346,6 +513,9 @@ func NewRouter(d Deps) *gin.Engine {
 	// radar scores as a voice join. Without this the stage had no members and
 	// the 3.5x voice weight in the velocity formula was never triggered.
 	authed.POST("/voice/stage/:topicID/join", func(c *gin.Context) {
+		if voiceOff(c) {
+			return
+		}
 		topicID := c.Param("topicID")
 		if d.Stage == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "stage unavailable"})
@@ -398,9 +568,10 @@ func NewRouter(d Deps) *gin.Engine {
 			members = []domain.StageMember{}
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"topic_id": topicID,
-			"members":  members,
-			"count":    len(members),
+			"topic_id":      topicID,
+			"members":       members,
+			"count":         len(members),
+			"voice_enabled": d.Voice.VoiceEnabled(),
 		})
 	})
 
@@ -459,7 +630,123 @@ func NewRouter(d Deps) *gin.Engine {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "history unavailable"})
 			return
 		}
+		// Auto-hidden (reported by 3+ students) and blocked senders never
+		// reach the reader, including on a fresh history load.
+		if d.Moderation != nil {
+			student := c.MustGet(CtxStudent).(domain.Student)
+			hidden, herr := d.Moderation.HiddenMessages(c.Request.Context(), topicID)
+			blocked, berr := d.Moderation.Blocked(c.Request.Context(), student.RollNumber)
+			if herr == nil && berr == nil {
+				blockedSet := make(map[string]bool, len(blocked))
+				for _, roll := range blocked {
+					blockedSet[roll] = true
+				}
+				kept := messages[:0]
+				for _, m := range messages {
+					if hidden[m.ID] || blockedSet[m.SenderRoll] {
+						continue
+					}
+					kept = append(kept, m)
+				}
+				messages = kept
+			}
+		}
+		if messages == nil {
+			messages = []domain.EphemeralMessage{}
+		}
 		c.JSON(http.StatusOK, messages)
+	})
+
+	// ---- moderation ----------------------------------------------------
+	authed.POST("/moderation/report", func(c *gin.Context) {
+		var body struct {
+			TopicID      string `json:"topic_id"`
+			MessageID    string `json:"message_id"`
+			ReportedRoll string `json:"reported_roll"`
+			Reason       string `json:"reason"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil || d.Moderation == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report body"})
+			return
+		}
+		student := c.MustGet(CtxStudent).(domain.Student)
+		count, hidden, err := d.Moderation.Report(c.Request.Context(), moderation.Report{
+			ReporterRoll: student.RollNumber,
+			ReportedRoll: body.ReportedRoll,
+			TopicID:      body.TopicID,
+			MessageID:    body.MessageID,
+			Reason:       body.Reason,
+		})
+		if errors.Is(err, moderation.ErrInvalid) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "topic_id, message_id, reported_roll and a reason are required"})
+			return
+		}
+		if err != nil {
+			d.Log.Error("moderation: report", "err", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not record your report"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"reported": true, "reports": count, "hidden": hidden})
+	})
+
+	authed.POST("/moderation/block", func(c *gin.Context) {
+		var body struct {
+			Roll string `json:"roll"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil || d.Moderation == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "roll is required"})
+			return
+		}
+		student := c.MustGet(CtxStudent).(domain.Student)
+		if err := d.Moderation.Block(c.Request.Context(), student.RollNumber, body.Roll); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "cannot block that roll"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"blocked": body.Roll})
+	})
+
+	authed.DELETE("/moderation/block/:roll", func(c *gin.Context) {
+		student := c.MustGet(CtxStudent).(domain.Student)
+		if d.Moderation == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "moderation unavailable"})
+			return
+		}
+		_ = d.Moderation.Unblock(c.Request.Context(), student.RollNumber, c.Param("roll"))
+		c.JSON(http.StatusOK, gin.H{"unblocked": c.Param("roll")})
+	})
+
+	authed.GET("/moderation/blocks", func(c *gin.Context) {
+		student := c.MustGet(CtxStudent).(domain.Student)
+		if d.Moderation == nil {
+			c.JSON(http.StatusOK, gin.H{"blocked": []string{}})
+			return
+		}
+		blocked, err := d.Moderation.Blocked(c.Request.Context(), student.RollNumber)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not load your block list"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"blocked": blocked})
+	})
+
+	// Account deletion (Play requirement for apps with accounts). There is
+	// no permanent account record: identity is the mailbox, activity
+	// counters expire in 7 days, messages in 24h. Deleting removes what
+	// exists now: activity, passport zones, block list and zone presence.
+	authed.DELETE("/account", func(c *gin.Context) {
+		student := c.MustGet(CtxStudent).(domain.Student)
+		ctx := c.Request.Context()
+		if d.Redis != nil {
+			keys := []string{"kiit:student:" + student.RollNumber, "kiit:student:" + student.RollNumber + ":zones"}
+			for _, zone := range campus.AllPhysicalZones() {
+				_ = d.Redis.SRem(ctx, "kiit:zone:"+zone.Key()+":presence", student.RollNumber).Err()
+			}
+			_ = d.Redis.Del(ctx, keys...).Err()
+		}
+		if d.Moderation != nil {
+			_ = d.Moderation.DeleteStudentData(ctx, student.RollNumber)
+		}
+		c.JSON(http.StatusOK, gin.H{"deleted": true})
 	})
 
 	// ---- passport ------------------------------------------------------
@@ -488,6 +775,23 @@ func NewRouter(d Deps) *gin.Engine {
 	})
 
 	return r
+}
+
+func writeStudentError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, auth.ErrNotCampus):
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "only verified @kiit.ac.in student accounts are permitted",
+			"code":  "KIIT_DOMAIN_REQUIRED",
+		})
+	case errors.Is(err, auth.ErrInvalidRoll):
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "use your roll number as the email local part, e.g. 241551058@kiit.ac.in",
+			"code":  "KIIT_ROLL_INVALID",
+		})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "sign-in failed"})
+	}
 }
 
 // requireSession validates the bearer token and stores the student on the
@@ -537,7 +841,7 @@ func cors(origin string) gin.HandlerFunc {
 	}
 	return func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", origin)
-		c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

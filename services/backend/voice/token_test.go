@@ -12,6 +12,7 @@ func testConfig() Config {
 		URL:       "wss://voice.example.test",
 		APIKey:    "test-key",
 		APISecret: "test-secret-that-is-long-enough-to-sign",
+		Enabled:   true,
 	}
 }
 
@@ -138,5 +139,34 @@ func TestForgedTokenFailsVerification(t *testing.T) {
 	}
 	if _, _, err := v.Verify("a-different-secret-entirely"); err == nil {
 		t.Fatal("a token verified against the wrong secret; anyone could forge a speaker grant")
+	}
+}
+
+// TestMintRefusesWhenGateOff: LiveKit keys alone must not turn voice on.
+// The operator opt-in (KIITPULSE_VOICE_ENABLED=1) is a separate decision,
+// because voice audio is not device-verified yet.
+func TestMintRefusesWhenGateOff(t *testing.T) {
+	cfg := testConfig()
+	cfg.Enabled = false
+	if !cfg.Configured() {
+		t.Fatal("test config should count as configured")
+	}
+	if cfg.VoiceEnabled() {
+		t.Fatal("voice reported enabled with the gate off")
+	}
+	if _, _, err := Mint(cfg, TokenRequest{TopicID: "t1", Roll: "241551058"}); err != ErrNotConfigured {
+		t.Fatalf("err = %v, want ErrNotConfigured when the gate is off", err)
+	}
+}
+
+// TestGateOnWithoutKeysIsStillOff: flipping the flag without an SFU must
+// not produce tokens that cannot connect.
+func TestGateOnWithoutKeysIsStillOff(t *testing.T) {
+	cfg := Config{Enabled: true}
+	if cfg.VoiceEnabled() {
+		t.Fatal("voice reported enabled with no LiveKit configuration")
+	}
+	if _, _, err := Mint(cfg, TokenRequest{TopicID: "t1", Roll: "241551058"}); err != ErrNotConfigured {
+		t.Fatalf("err = %v, want ErrNotConfigured", err)
 	}
 }

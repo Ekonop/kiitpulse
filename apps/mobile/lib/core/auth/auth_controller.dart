@@ -4,7 +4,7 @@ import '../providers.dart';
 
 /// Session state for the whole app.
 ///
-/// Only two things are true here: you are signed in with a verified
+/// Only two things are true here: you are signed in with an OTP-verified
 /// @kiit.ac.in identity, or you are not. Everything downstream reads
 /// [sessionProvider] and assumes a valid session; the router guarantees that.
 sealed class AuthState {
@@ -20,6 +20,17 @@ class SignedOut extends AuthState {
 
 class SigningIn extends AuthState {
   const SigningIn();
+}
+
+/// A code has been sent (or, in demo/dev, shown) and we await entry.
+class AwaitingCode extends AuthState {
+  const AwaitingCode({required this.email, this.devCode, this.error});
+
+  final String email;
+
+  /// Demo/dev only: the code to display because there is no mailbox.
+  final String? devCode;
+  final String? error;
 }
 
 class SignedIn extends AuthState {
@@ -67,7 +78,8 @@ class AuthController extends StateNotifier<AuthState> {
     return 'KIIT Student';
   }
 
-  Future<bool> signIn(String email) async {
+  /// Step 1: validate the campus address and ask for a one-time code.
+  Future<bool> requestCode(String email) async {
     final clean = email.trim().toLowerCase();
     if (!isValidCampusEmail(clean)) {
       state = const SignedOut(
@@ -78,8 +90,8 @@ class AuthController extends StateNotifier<AuthState> {
     }
     state = const SigningIn();
     try {
-      final session = await _gateway.signIn(clean);
-      state = SignedIn(session);
+      final challenge = await _gateway.requestOtp(clean);
+      state = AwaitingCode(email: clean, devCode: challenge.devCode);
       return true;
     } on GatewayException catch (e) {
       state = SignedOut(error: e.message);
@@ -91,6 +103,32 @@ class AuthController extends StateNotifier<AuthState> {
       return false;
     }
   }
+
+  /// Step 2: exchange the code for a session.
+  Future<bool> verifyCode(String code) async {
+    final current = state;
+    if (current is! AwaitingCode) return false;
+    final email = current.email;
+    final devCode = current.devCode;
+    state = const SigningIn();
+    try {
+      final session = await _gateway.signIn(email, code.trim());
+      state = SignedIn(session);
+      return true;
+    } on GatewayException catch (e) {
+      state = AwaitingCode(email: email, devCode: devCode, error: e.message);
+      return false;
+    } catch (_) {
+      state = AwaitingCode(
+        email: email,
+        devCode: devCode,
+        error: 'Could not reach the campus network. Check your connection.',
+      );
+      return false;
+    }
+  }
+
+  void backToEmail() => state = const SignedOut();
 
   void signOut() => state = const SignedOut();
 }

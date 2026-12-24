@@ -1,0 +1,42 @@
+# KIITPulse production reverse proxy.
+#
+# Caddy terminates TLS (automatic Let's Encrypt) and proxies HTTPS + WSS
+# to the backend. WebSocket upgrade is handled by reverse_proxy natively,
+# so /ws/topics/... works over wss:// with no extra config.
+#
+# DNS needed before first start:
+#   <domain>        A/AAAA -> this host
+#   voice.<domain>  A/AAAA -> this host   (only if voice is enabled)
+#
+# If voice is off, the voice block is harmless: it only resolves the
+# livekit upstream when a request actually arrives.
+
+{
+	# Uncomment and set a real address to get expiry/problem mail from
+	# the ACME provider:
+	# email you@example.com
+}
+
+{$KIITPULSE_DOMAIN} {
+	encode gzip
+
+	header {
+		# The API is JSON + WebSocket; nothing here should be framed or
+		# sniffed into another content type.
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		# HSTS: this origin is HTTPS-only by design (OTP codes and session
+		# tokens cross it). Caddy already redirects HTTP -> HTTPS.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	reverse_proxy backend:8080
+}
+
+# LiveKit signalling (wss). Media does NOT go through Caddy: RTC/UDP 7882
+# and RTC/TCP 7881 are published directly by the livekit service.
+voice.{$KIITPULSE_DOMAIN} {
+	reverse_proxy livekit:7880
+}

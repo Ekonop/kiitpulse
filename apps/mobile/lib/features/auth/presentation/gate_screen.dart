@@ -20,6 +20,8 @@ class GateScreen extends ConsumerStatefulWidget {
 class _GateScreenState extends ConsumerState<GateScreen>
     with SingleTickerProviderStateMixin {
   final _controller = TextEditingController();
+  final _codeController = TextEditingController();
+  bool _agreedToRules = false;
   final _focus = FocusNode();
   late final AnimationController _intro = AnimationController(
     vsync: this,
@@ -35,6 +37,7 @@ class _GateScreenState extends ConsumerState<GateScreen>
   @override
   void dispose() {
     _controller.dispose();
+    _codeController.dispose();
     _focus.dispose();
     _intro.dispose();
     super.dispose();
@@ -42,16 +45,23 @@ class _GateScreenState extends ConsumerState<GateScreen>
 
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
-    await ref
-        .read(authControllerProvider.notifier)
-        .signIn(_controller.text);
+    final auth = ref.read(authControllerProvider);
+    final notifier = ref.read(authControllerProvider.notifier);
+    if (auth is AwaitingCode) {
+      await notifier.verifyCode(_codeController.text);
+    } else {
+      await notifier.requestCode(_controller.text);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authControllerProvider);
     final busy = auth is SigningIn;
-    final error = auth is SignedOut ? auth.error : null;
+    final awaiting = auth is AwaitingCode ? auth : null;
+    final error = auth is SignedOut
+        ? auth.error
+        : awaiting?.error;
 
     return Scaffold(
       body: SafeArea(
@@ -97,27 +107,45 @@ class _GateScreenState extends ConsumerState<GateScreen>
                     ),
                     const SizedBox(height: 34),
                     Text(
-                      'STUDENT EMAIL',
+                      awaiting == null ? 'STUDENT EMAIL' : 'SIGN-IN CODE',
                       style: PulseType.telemetry(9.5).copyWith(
                         color: PulsePalette.textTertiary,
                         letterSpacing: 1.3,
                       ),
                     ),
                     const SizedBox(height: 8),
-                    TextField(
-                      controller: _controller,
-                      focusNode: _focus,
-                      enabled: !busy,
-                      autocorrect: false,
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.go,
-                      onSubmitted: (_) => busy ? null : _submit(),
-                      style: PulseType.body(14.5)
-                          .copyWith(color: PulsePalette.textPrimary),
-                      decoration: const InputDecoration(
-                        hintText: '241551058@kiit.ac.in',
+                    if (awaiting == null)
+                      TextField(
+                        controller: _controller,
+                        focusNode: _focus,
+                        enabled: !busy,
+                        autocorrect: false,
+                        keyboardType: TextInputType.emailAddress,
+                        textInputAction: TextInputAction.go,
+                        onSubmitted: (_) =>
+                            busy || !_agreedToRules ? null : _submit(),
+                        style: PulseType.body(14.5)
+                            .copyWith(color: PulsePalette.textPrimary),
+                        decoration: const InputDecoration(
+                          hintText: '241551058@kiit.ac.in',
+                        ),
+                      )
+                    else
+                      TextField(
+                        controller: _codeController,
+                        enabled: !busy,
+                        autocorrect: false,
+                        keyboardType: TextInputType.number,
+                        textInputAction: TextInputAction.go,
+                        maxLength: 6,
+                        onSubmitted: (_) => busy ? null : _submit(),
+                        style: PulseType.body(18)
+                            .copyWith(color: PulsePalette.textPrimary),
+                        decoration: const InputDecoration(
+                          hintText: '6-digit code',
+                          counterText: '',
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -126,14 +154,50 @@ class _GateScreenState extends ConsumerState<GateScreen>
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            'Only @kiit.ac.in roll-number accounts. '
-                            'No other domain can join.',
+                            awaiting == null
+                                ? 'Only @kiit.ac.in roll-number accounts. '
+                                    'We email a one-time code to prove it is you.'
+                                : awaiting.devCode != null
+                                    ? 'Demo mode: your code is ${awaiting.devCode}. '
+                                        'In production it arrives by email.'
+                                    : 'Code sent to ${awaiting.email}. '
+                                        'It expires in 10 minutes.',
                             style: PulseType.body(11)
                                 .copyWith(color: PulsePalette.textTertiary),
                           ),
                         ),
                       ],
                     ),
+                    if (awaiting == null) ...[
+                      const SizedBox(height: 14),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Checkbox(
+                            value: _agreedToRules,
+                            onChanged: busy
+                                ? null
+                                : (v) => setState(
+                                    () => _agreedToRules = v ?? false),
+                          ),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Text(
+                                'I agree to the community rules: no harassment, '
+                                'hate, spam or impersonation. Messages can be '
+                                'reported, repeat offenders are removed, and '
+                                'rooms vanish in 24 hours.',
+                                style: PulseType.body(11).copyWith(
+                                  color: PulsePalette.textSecondary,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     AnimatedSize(
                       duration: PulseMotion.base,
                       alignment: Alignment.topCenter,
@@ -177,7 +241,9 @@ class _GateScreenState extends ConsumerState<GateScreen>
                     ),
                     const SizedBox(height: 22),
                     FilledButton(
-                      onPressed: busy ? null : _submit,
+                      onPressed: busy || (awaiting == null && !_agreedToRules)
+                          ? null
+                          : _submit,
                       child: busy
                           ? const SizedBox(
                               width: 17,
@@ -187,8 +253,23 @@ class _GateScreenState extends ConsumerState<GateScreen>
                                 color: Color(0xFF00160A),
                               ),
                             )
-                          : const Text('Enter the campus radar'),
+                          : Text(awaiting == null
+                              ? 'Email me a code'
+                              : 'Enter the campus radar'),
                     ),
+                    if (awaiting != null) ...[
+                      const SizedBox(height: 10),
+                      Center(
+                        child: TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => ref
+                                  .read(authControllerProvider.notifier)
+                                  .backToEmail(),
+                          child: const Text('Use a different email'),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 18),
                     Center(
                       child: Text(

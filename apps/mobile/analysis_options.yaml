@@ -7,3 +7,9 @@ analyzer:
     - ios/**
     - linux/**
     - web/**
+  errors:
+    # Flutter 3.50 deprecates package:flutter/material.dart in favour of
+    # package:material_ui, which older supported Flutter versions do not
+    # ship. Keep importing material.dart until the minimum Flutter
+    # version in pubspec.yaml is raised past the split.
+    deprecated_member_use: ignore

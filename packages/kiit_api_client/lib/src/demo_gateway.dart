@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:kiit_contracts/kiit_contracts.dart';
 
 import 'chat_socket_service.dart';
+import 'gateway_exception.dart';
 import 'pulse_gateway.dart';
 
 /// A fully simulated campus.
@@ -16,8 +17,11 @@ import 'pulse_gateway.dart';
 ///
 /// Everything is driven by a seeded [math.Random], so a test run is repeatable.
 class DemoGateway implements PulseGateway {
-  DemoGateway({int seed = 20260114, this.pace = const Duration(seconds: 4)})
-      : _rng = math.Random(seed) {
+  DemoGateway({
+    int seed = 20260114,
+    this.pace = const Duration(seconds: 4),
+    this.voiceEnabled = true,
+  }) : _rng = math.Random(seed) {
     _seedTopics();
     _startClock();
   }
@@ -26,6 +30,10 @@ class DemoGateway implements PulseGateway {
 
   /// How often the simulation ticks (score decay + new chatter).
   final Duration pace;
+
+  /// The demo simulates a stage, so voice reads as enabled unless a test
+  /// asks for the gated-off shape. This is simulation, not a deployment.
+  final bool voiceEnabled;
 
   final Map<CampusZone, List<TopicPulse>> _radar = {};
   final Map<String, List<EphemeralMessage>> _messages = {};
@@ -52,11 +60,21 @@ class DemoGateway implements PulseGateway {
   int _seq = 0;
 
   static const _rolls = [
-    '241551058', '241550912', '241551204', '240503188',
-    '240601477', '230501902', '241552310', '241553005',
+    '241551058',
+    '241550912',
+    '241551204',
+    '240503188',
+    '240601477',
+    '230501902',
+    '241552310',
+    '241553005',
   ];
   static const _branches = [
-    'CSE-AIML \'28', 'CSE \'28', 'IT \'28', 'CSE \'27', 'ECE \'28',
+    'CSE-AIML \'28',
+    'CSE \'28',
+    'IT \'28',
+    'CSE \'27',
+    'ECE \'28',
   ];
   static const _chatterLines = [
     'B-Tree deletions are definitely coming, prof just hinted at it',
@@ -119,7 +137,11 @@ class DemoGateway implements PulseGateway {
       title: title,
       description: description,
       zone: zone,
-      velocityScore: Velocity.rawScore(messages: 1, reactions: 0, voiceJoins: 0),
+      velocityScore: Velocity.rawScore(
+        messages: 1,
+        reactions: 0,
+        voiceJoins: 0,
+      ),
       messageCount: 1,
       createdAt: DateTime.now(),
       lastActivityAt: DateTime.now(),
@@ -157,8 +179,7 @@ class DemoGateway implements PulseGateway {
     int limit = 50,
   }) async {
     final all = _messages[topicId] ??= _seedMessages(topicId);
-    final slice =
-        all.length <= limit ? all : all.sublist(all.length - limit);
+    final slice = all.length <= limit ? all : all.sublist(all.length - limit);
     return List.unmodifiable(slice);
   }
 
@@ -249,8 +270,9 @@ class DemoGateway implements PulseGateway {
   Future<void> leaveStage(String topicId) async {
     final members = _stageState[topicId];
     if (members == null) return;
-    _stageState[topicId] =
-        members.where((p) => p.displayRoll != _selfRoll).toList();
+    _stageState[topicId] = members
+        .where((p) => p.displayRoll != _selfRoll)
+        .toList();
     _stageCtrls[topicId]?.add(_stageState[topicId]!);
   }
 
@@ -327,26 +349,30 @@ class DemoGateway implements PulseGateway {
 
     final badges = <FoilBadge>[];
     if (messages >= 1) {
-      badges.add(FoilBadge(
-        id: 'b-first-word',
-        studentRoll: studentRoll,
-        type: 'FIRST_WORD',
-        label: 'First Word',
-        eventName: '$messages messages sent on the campus radar',
-        issuedAt: now,
-        accentArgb: 0xFF00C853,
-      ));
+      badges.add(
+        FoilBadge(
+          id: 'b-first-word',
+          studentRoll: studentRoll,
+          type: 'FIRST_WORD',
+          label: 'First Word',
+          eventName: '$messages messages sent on the campus radar',
+          issuedAt: now,
+          accentArgb: 0xFF00C853,
+        ),
+      );
     }
     if (zonesTouched >= 2) {
-      badges.add(FoilBadge(
-        id: 'b-pathfinder',
-        studentRoll: studentRoll,
-        type: 'PATHFINDER',
-        label: 'Pathfinder',
-        eventName: 'active in $zonesTouched campus zones',
-        issuedAt: now,
-        accentArgb: 0xFFFF4D4D,
-      ));
+      badges.add(
+        FoilBadge(
+          id: 'b-pathfinder',
+          studentRoll: studentRoll,
+          type: 'PATHFINDER',
+          label: 'Pathfinder',
+          eventName: 'active in $zonesTouched campus zones',
+          issuedAt: now,
+          accentArgb: 0xFFFF4D4D,
+        ),
+      );
     }
     return badges;
   }
@@ -355,9 +381,31 @@ class DemoGateway implements PulseGateway {
   // Session
   // ---------------------------------------------------------------------
 
+  /// The demo has no mailbox, so the code is fixed and shown in the UI.
+  /// It still exercises the real two-step flow instead of a one-tap fake.
+  static const demoOtpCode = '000000';
+
+  final Set<String> _blockedRolls = {};
+  final List<Map<String, String>> _reports = [];
+
   @override
-  Future<Session> signIn(String email) async {
+  Future<OtpChallenge> requestOtp(String email) async {
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    return const OtpChallenge(
+      expiresIn: Duration(minutes: 10),
+      devCode: demoOtpCode,
+    );
+  }
+
+  @override
+  Future<Session> signIn(String email, String code) async {
     await Future<void>.delayed(const Duration(milliseconds: 320));
+    if (code.trim() != demoOtpCode) {
+      throw const GatewayException(
+        'That code is wrong or expired. Request a new one.',
+        code: 'OTP_INVALID',
+      );
+    }
     final clean = email.trim().toLowerCase();
     final roll = clean.split('@').first;
     _selfRoll = roll.toUpperCase();
@@ -366,9 +414,39 @@ class DemoGateway implements PulseGateway {
       email: clean,
       rollNumber: _selfRoll,
       branchTag: _selfBranch,
-      token: 'demo-session-$roll',
+      token: 'demo-session',
       expiresAt: DateTime.now().add(const Duration(hours: 12)),
     );
+  }
+
+  @override
+  Future<void> reportMessage({
+    required String topicId,
+    required String messageId,
+    required String reportedRoll,
+    required String reason,
+  }) async {
+    _reports.add({
+      'topic_id': topicId,
+      'message_id': messageId,
+      'reported_roll': reportedRoll,
+      'reason': reason,
+    });
+  }
+
+  @override
+  Future<void> blockUser(String roll) async => _blockedRolls.add(roll);
+
+  @override
+  Future<void> unblockUser(String roll) async => _blockedRolls.remove(roll);
+
+  @override
+  Future<Set<String>> fetchBlockedRolls() async => {..._blockedRolls};
+
+  @override
+  Future<void> deleteAccount() async {
+    _blockedRolls.clear();
+    _reports.clear();
   }
 
   String _selfRoll = '241551058';
@@ -436,7 +514,8 @@ class DemoGateway implements PulseGateway {
       if (idx == -1) continue;
       list[idx] = list[idx].copyWith(
         velocityScore: Velocity.withEvent(list[idx].velocityScore, kind: kind),
-        messageCount: list[idx].messageCount +
+        messageCount:
+            list[idx].messageCount +
             (kind == VelocityEventKind.message ? 1 : 0),
       );
       _emitRadar(entry.key);
@@ -470,23 +549,20 @@ class DemoGateway implements PulseGateway {
     int speakers = 0,
     int listeners = 0,
     String? tag,
-  }) =>
-      TopicPulse(
-        id: id,
-        title: title,
-        description: description,
-        zone: zone,
-        velocityScore: velocity,
-        messageCount: messages,
-        hasActiveVoiceStage: live,
-        activeSpeakers: speakers,
-        activeListeners: listeners,
-        createdAt: DateTime.now().subtract(
-          Duration(minutes: messages * 2 + 10),
-        ),
-        lastActivityAt: DateTime.now(),
-        tag: tag,
-      );
+  }) => TopicPulse(
+    id: id,
+    title: title,
+    description: description,
+    zone: zone,
+    velocityScore: velocity,
+    messageCount: messages,
+    hasActiveVoiceStage: live,
+    activeSpeakers: speakers,
+    activeListeners: listeners,
+    createdAt: DateTime.now().subtract(Duration(minutes: messages * 2 + 10)),
+    lastActivityAt: DateTime.now(),
+    tag: tag,
+  );
 
   void _seedTopics() {
     _radar[CampusZone.campus15] = [
@@ -707,6 +783,10 @@ class DemoGateway implements PulseGateway {
     }
     _stageState[topicId] = people;
   }
+
+  @override
+  Future<ServerConfig> fetchServerConfig() async =>
+      ServerConfig(voiceEnabled: voiceEnabled);
 
   @override
   void dispose() {

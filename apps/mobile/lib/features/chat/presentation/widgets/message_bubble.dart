@@ -20,6 +20,8 @@ class MessageBubble extends ConsumerStatefulWidget {
     required this.message,
     required this.onReact,
     required this.onRetry,
+    this.onReport,
+    this.onBlock,
     this.animateIn = false,
   });
 
@@ -28,6 +30,10 @@ class MessageBubble extends ConsumerStatefulWidget {
 
   /// Re-send a message that failed to deliver.
   final VoidCallback onRetry;
+
+  /// Report this message / block its sender. Null for own messages.
+  final void Function(String reason)? onReport;
+  final VoidCallback? onBlock;
 
   /// Plays a rise-and-fade once. Only the newest message animates so a scroll
   /// back through history never re-triggers motion.
@@ -198,21 +204,98 @@ class _MessageBubbleState extends ConsumerState<MessageBubble>
   }
 
   Future<void> _showReactionPicker(BuildContext context) async {
-    final emoji = await showModalBottomSheet<String>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: PulsePalette.elevatedSurface,
       builder: (context) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            for (final e in const ['👍', '🔥', '😂', '❓', '👀'])
-              _PickerEmoji(emoji: e, onTap: () => Navigator.of(context).pop(e)),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (final e in const ['👍', '🔥', '😂', '❓', '👀'])
+                  _PickerEmoji(
+                      emoji: e, onTap: () => Navigator.of(context).pop(e)),
+              ],
+            ),
+            if (widget.onReport != null || widget.onBlock != null) ...[
+              const SizedBox(height: 14),
+              const Divider(color: PulsePalette.borderGrey, height: 1),
+              if (widget.onReport != null)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.flag_outlined,
+                      size: 18, color: PulsePalette.coralStage),
+                  title: Text('Report message',
+                      style: PulseType.body(13)
+                          .copyWith(color: PulsePalette.textPrimary)),
+                  subtitle: Text(
+                      'Moderators review reports; 3 reports hide a message.',
+                      style: PulseType.body(11)
+                          .copyWith(color: PulsePalette.textTertiary)),
+                  onTap: () => Navigator.of(context).pop('__report__'),
+                ),
+              if (widget.onBlock != null)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.block_rounded,
+                      size: 18, color: PulsePalette.coralStage),
+                  title: Text('Block ${widget.message.senderRoll}',
+                      style: PulseType.body(13)
+                          .copyWith(color: PulsePalette.textPrimary)),
+                  subtitle: Text('You will stop seeing their messages.',
+                      style: PulseType.body(11)
+                          .copyWith(color: PulsePalette.textTertiary)),
+                  onTap: () => Navigator.of(context).pop('__block__'),
+                ),
+            ],
           ],
         ),
       ),
     );
-    if (emoji != null) widget.onReact(emoji);
+    if (action == null || !context.mounted) return;
+    if (action == '__block__') {
+      widget.onBlock?.call();
+      return;
+    }
+    if (action == '__report__') {
+      final reason = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: PulsePalette.elevatedSurface,
+        builder: (context) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Why are you reporting this?',
+                  style: PulseType.display(14)
+                      .copyWith(color: PulsePalette.textPrimary)),
+              const SizedBox(height: 8),
+              for (final r in const [
+                'Harassment or bullying',
+                'Hate speech',
+                'Spam',
+                'Impersonation',
+                'Something else',
+              ])
+                ListTile(
+                  dense: true,
+                  title: Text(r,
+                      style: PulseType.body(13)
+                          .copyWith(color: PulsePalette.textPrimary)),
+                  onTap: () => Navigator.of(context).pop(r),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (reason != null) widget.onReport?.call(reason);
+      return;
+    }
+    widget.onReact(action);
   }
 }
 

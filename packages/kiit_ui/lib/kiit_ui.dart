@@ -2,7 +2,7 @@
 ///
 /// Semantic tokens first (PulsePalette), then the composed ThemeData and the
 /// foil passport widgets. Nothing in here knows about features or networking.
-library kiit_ui;
+library;
 
 export 'src/pulse_breakpoints.dart';
 export 'src/pulse_motion.dart';

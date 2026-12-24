@@ -26,8 +26,16 @@ WS_HOST = BASE.split("//", 1)[1].split(":")[0]
 WS_PORT = int(BASE.rsplit(":", 1)[1])
 
 def signin(email):
-    req = urllib.request.Request(BASE + "/auth/signin",
+    # OTP flow: request a code (dev-mode servers return it as dev_code),
+    # then exchange email+code for a session. An email alone must not
+    # be enough - that was the impersonation hole this replaced.
+    req = urllib.request.Request(BASE + "/auth/otp/request",
         data=json.dumps({"email": email}).encode(),
+        headers={"Content-Type": "application/json"})
+    otp = json.load(urllib.request.urlopen(req))
+    assert otp.get("dev_code"), f"e2e needs KIITPULSE_AUTH_DEV_MODE=1 server: {otp}"
+    req = urllib.request.Request(BASE + "/auth/signin",
+        data=json.dumps({"email": email, "code": otp["dev_code"]}).encode(),
         headers={"Content-Type": "application/json"})
     d = json.load(urllib.request.urlopen(req))
     return d["token"], d["roll_number"]
@@ -166,17 +174,30 @@ st, body = post(f"/topics/{tid}/react", {"kind": "not-a-kind"}, tok)
 assert st == 400, f"an unknown reaction kind was accepted: {st}"
 print("PASS reactions validate and record")
 
-# The stage roster must list real people, not an empty array.
-st, joined = post(f"/voice/stage/{tid}/join", {}, tok)
-assert st == 200, (st, joined)
-assert any(m["roll"] == "241551058" for m in joined["members"]), joined
-st, raised = post("/voice/hand-raise", {"topic_id": tid, "raised": True}, tok)
-assert st == 200 and raised.get("role") == "handRaised", (st, raised)
-print("PASS stage roster and hand-raise are real")
-
-roster = get(f"/voice/stage/{tid}", tok)
-assert roster["count"] >= 1 and roster["members"], roster
-print(f"PASS stage roster has {roster['count']} member(s)")
+# Voice is gated: /config says whether stages exist on this deployment.
+# The e2e server runs without LiveKit, so the gate must be off and stage
+# actions must refuse honestly instead of building a fake roster. A server
+# with KIITPULSE_VOICE_ENABLED=1 + LiveKit takes the roster path instead.
+cfg = json.load(urllib.request.urlopen(BASE + "/config"))
+if cfg.get("voice_enabled"):
+    st, joined = post(f"/voice/stage/{tid}/join", {}, tok)
+    assert st == 200, (st, joined)
+    assert any(m["roll"] == "241551058" for m in joined["members"]), joined
+    st, raised = post("/voice/hand-raise", {"topic_id": tid, "raised": True}, tok)
+    assert st == 200 and raised.get("role") == "handRaised", (st, raised)
+    print("PASS stage roster and hand-raise are real")
+    roster = get(f"/voice/stage/{tid}", tok)
+    assert roster["count"] >= 1 and roster["members"], roster
+    assert roster["voice_enabled"] is True, roster
+    print(f"PASS stage roster has {roster['count']} member(s)")
+else:
+    st, body = post(f"/voice/stage/{tid}/join", {}, tok)
+    assert st == 503 and body.get("code") == "VOICE_DISABLED", (st, body)
+    st, body = post("/voice/hand-raise", {"topic_id": tid, "raised": True}, tok)
+    assert st == 503 and body.get("code") == "VOICE_DISABLED", (st, body)
+    roster = get(f"/voice/stage/{tid}", tok)
+    assert roster["voice_enabled"] is False, roster
+    print("PASS voice gate off: /config says so and stage actions refuse")
 
 # The passport must award badges from observed activity, not return [].
 badges = get("/passport/241551058", tok)

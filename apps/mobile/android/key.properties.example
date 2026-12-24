@@ -1,0 +1,9 @@
+# Copy to key.properties (same folder) and fill in. key.properties and
+# *.jks/*.keystore are gitignored - never commit them.
+# Generate an upload keystore once:
+#   keytool -genkey -v -keystore ~/kiitpulse-upload.jks -keyalg RSA \
+#     -keysize 2048 -validity 10000 -alias upload
+storePassword=<keystore password>
+keyPassword=<key password>
+keyAlias=upload
+storeFile=/absolute/path/to/kiitpulse-upload.jks

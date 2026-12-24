@@ -1,0 +1,7 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # See apps/mobile/analysis_options.yaml: material.dart is deprecated
+    # in Flutter 3.50 but material_ui is unavailable on older versions.
+    deprecated_member_use: ignore

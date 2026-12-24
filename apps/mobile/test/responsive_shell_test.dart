@@ -40,6 +40,11 @@ void main() {
     await tester.pumpWidget(app());
     await settle(tester);
     await tester.enterText(find.byType(TextField), '241551058@kiit.ac.in');
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    await tester.tap(find.text('Email me a code'));
+    await settle(tester);
+    await tester.enterText(find.byType(TextField), '000000');
     await tester.tap(find.text('Enter the campus radar'));
     await settle(tester);
   }

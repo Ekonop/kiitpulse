@@ -1,0 +1,19 @@
+# LiveKit SFU config for the production compose profile.
+#
+# API keys are NOT in this file: they come from the LIVEKIT_KEYS
+# environment variable, which compose builds from
+# KIITPULSE_LIVEKIT_KEY/_SECRET in .env.prod. Never commit real keys and
+# never reuse the local --dev pair.
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  # The SFU must advertise the host's public IP to phones. On a VPS with
+  # a public interface this discovers it; behind NAT, set
+  # use_external_ip: false and node_ip: <public ip> instead.
+  use_external_ip: true
+# Voice audio is relayed live and never recorded (see PRIVACY.md).
+# Do not enable egress/recording without updating the privacy policy and
+# the Play Data Safety declaration first.
+logging:
+  level: info
