@@ -64,6 +64,9 @@ type Deps struct {
 	// Moderators are rolls allowed to grant speaker slots and review
 	// reports, from KIITPULSE_MODERATOR_ROLLS.
 	Moderators map[string]bool
+	// Reviewer is the env-gated Play-review sign-in path. Zero value =
+	// disabled; see auth.ReviewerAccess for the safety properties.
+	Reviewer auth.ReviewerAccess
 }
 
 // serveWeb serves the built Flutter app at / and keeps unknown paths on the
@@ -114,10 +117,33 @@ func NewRouter(d Deps) *gin.Engine {
 	r.Use(requestLogger(d.Log))
 	r.Use(cors(d.AllowOrigin))
 
+	// voiceOff answers honestly when the voice gate is closed. Roster and
+	// hand-raise state for a stage nobody can hear would be theatre.
+	voiceOff := func(c *gin.Context) bool {
+		if d.Voice.VoiceEnabled() {
+			return false
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "voice stages are not enabled on this deployment",
+			"code":  "VOICE_DISABLED",
+		})
+		return true
+	}
+
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"status":  "ok",
 			"sockets": d.Hub.ClientCount(),
+		})
+	})
+
+	// Server feature flags the client renders honestly. Public and
+	// secret-free by design: it says whether voice stages exist on this
+	// deployment, nothing about how they are configured. The client must
+	// treat a failed/absent config as "voice off" (safe default).
+	r.GET("/config", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"voice_enabled": d.Voice.VoiceEnabled(),
 		})
 	})
 
@@ -139,6 +165,34 @@ func NewRouter(d Deps) *gin.Engine {
 		student, err := auth.StudentFromEmail(body.Email)
 		if err != nil {
 			writeStudentError(c, err)
+			return
+		}
+		// Play reviewer identity: no mailbox exists, so no mail is sent.
+		// The response shape and resend cooldown are identical to a normal
+		// request so the endpoint does not reveal which address is the
+		// reviewer. The code itself comes from Play App Access notes.
+		if d.Reviewer.IsReviewer(student.Email) {
+			if d.OTP == nil {
+				c.JSON(http.StatusServiceUnavailable, gin.H{
+					"error": "sign-in codes are not configured on this deployment",
+					"code":  "OTP_DELIVERY_NOT_CONFIGURED",
+				})
+				return
+			}
+			if err := d.OTP.ClaimResendCooldown(c.Request.Context(), student.Email); err != nil {
+				if errors.Is(err, auth.ErrOTPTooMany) {
+					c.JSON(http.StatusTooManyRequests, gin.H{
+						"error": "a code was just sent; wait a minute before asking again",
+						"code":  "OTP_RESEND_TOO_SOON",
+					})
+					return
+				}
+				d.Log.Error("auth: reviewer otp request", "err", err)
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not send a sign-in code"})
+				return
+			}
+			d.Log.Warn("auth: reviewer code requested", "email", student.Email)
+			c.JSON(http.StatusOK, gin.H{"sent": true, "expires_in": int(auth.OTPTTL.Seconds())})
 			return
 		}
 		if d.OTP == nil || (d.Mailer == nil && !d.DevAuth) {
@@ -196,7 +250,26 @@ func NewRouter(d Deps) *gin.Engine {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sign-in is not configured on this deployment"})
 			return
 		}
-		if err := d.OTP.Verify(c.Request.Context(), student.Email, body.Code); err != nil {
+		// The reviewer identity accepts only the operator-set reviewer
+		// code, under the same attempt budget as a mailed OTP, and every
+		// attempt is audit-logged. It never falls through to the mailed
+		// code path: no code is ever mailed to that address.
+		if d.Reviewer.IsReviewer(student.Email) {
+			if err := d.OTP.VerifyReviewerCode(c.Request.Context(), d.Reviewer, body.Code); err != nil {
+				d.Log.Warn("auth: reviewer sign-in rejected", "email", student.Email)
+				if errors.Is(err, auth.ErrOTPInvalid) {
+					c.JSON(http.StatusUnauthorized, gin.H{
+						"error": "that code is wrong or expired; request a new one",
+						"code":  "OTP_INVALID",
+					})
+					return
+				}
+				d.Log.Error("auth: reviewer verify", "err", err)
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not verify your code"})
+				return
+			}
+			d.Log.Warn("auth: reviewer sign-in", "email", student.Email)
+		} else if err := d.OTP.Verify(c.Request.Context(), student.Email, body.Code); err != nil {
 			if errors.Is(err, auth.ErrOTPInvalid) {
 				c.JSON(http.StatusUnauthorized, gin.H{
 					"error": "that code is wrong or expired; request a new one",
@@ -238,6 +311,23 @@ func NewRouter(d Deps) *gin.Engine {
 			d.Log.Error("radar: zone topics", "zone", zone.Key(), "err", err)
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "radar unavailable"})
 			return
+		}
+		// Voice telemetry is only claimed when voice is actually enabled
+		// on this deployment. With the gate off the radar must not draw
+		// live-stage cards for stages nobody can join.
+		if d.Voice.VoiceEnabled() && d.Stage != nil {
+			for i := range topics {
+				members := d.Stage.Members(topics[i].ID)
+				speakers := int32(0)
+				for _, m := range members {
+					if m.Role == domain.StageRoleSpeaker || m.Role == domain.StageRoleModerator {
+						speakers++
+					}
+				}
+				topics[i].ActiveSpeakers = speakers
+				topics[i].ActiveListeners = int32(len(members)) - speakers
+				topics[i].HasActiveVoiceStage = len(members) > 0
+			}
 		}
 		c.JSON(http.StatusOK, topics)
 	})
@@ -341,7 +431,7 @@ func NewRouter(d Deps) *gin.Engine {
 				"ws_url":  "",
 				"room":    voice.RoomName(body.TopicID),
 				"publish": false,
-				"note":    "voice is not configured on this deployment",
+				"note":    "voice stages are not enabled on this deployment",
 			})
 			return
 		}
@@ -362,6 +452,9 @@ func NewRouter(d Deps) *gin.Engine {
 	// Granting a speaker slot. In a full build this is moderator-only; the
 	// gate is here so the boundary exists even before roles ship.
 	authed.POST("/voice/stage/:topicID/speakers", func(c *gin.Context) {
+		if voiceOff(c) {
+			return
+		}
 		topicID := c.Param("topicID")
 		var body struct {
 			Roll string `json:"roll"`
@@ -392,6 +485,9 @@ func NewRouter(d Deps) *gin.Engine {
 	})
 
 	authed.POST("/voice/hand-raise", func(c *gin.Context) {
+		if voiceOff(c) {
+			return
+		}
 		var body struct {
 			TopicID string `json:"topic_id"`
 			Raised  bool   `json:"raised"`
@@ -417,6 +513,9 @@ func NewRouter(d Deps) *gin.Engine {
 	// radar scores as a voice join. Without this the stage had no members and
 	// the 3.5x voice weight in the velocity formula was never triggered.
 	authed.POST("/voice/stage/:topicID/join", func(c *gin.Context) {
+		if voiceOff(c) {
+			return
+		}
 		topicID := c.Param("topicID")
 		if d.Stage == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "stage unavailable"})
@@ -469,9 +568,10 @@ func NewRouter(d Deps) *gin.Engine {
 			members = []domain.StageMember{}
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"topic_id": topicID,
-			"members":  members,
-			"count":    len(members),
+			"topic_id":      topicID,
+			"members":       members,
+			"count":         len(members),
+			"voice_enabled": d.Voice.VoiceEnabled(),
 		})
 	})
 

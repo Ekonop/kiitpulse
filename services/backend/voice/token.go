@@ -25,18 +25,33 @@ import (
 // ErrNotConfigured means no LiveKit server is set up for this deployment.
 var ErrNotConfigured = errors.New("voice is not configured on this deployment")
 
-// Config is the LiveKit connection settings.
+// Config is the LiveKit connection settings plus the feature gate.
 type Config struct {
 	// URL is the SFU websocket URL, e.g. wss://voice.kiitpulse.app
 	URL string
 	// APIKey and APISecret sign participant tokens.
 	APIKey    string
 	APISecret string
+	// Enabled is the operator's explicit opt-in (KIITPULSE_VOICE_ENABLED=1).
+	//
+	// Keys alone do not turn voice on. Voice audio has not been heard on a
+	// physical device yet, so the safe default for a deployment that happens
+	// to have LiveKit keys lying around is still off; shipping voice is a
+	// decision, not an accident of configuration.
+	Enabled bool
 }
 
-// Configured reports whether voice can be served.
+// Configured reports whether LiveKit credentials are present.
 func (c Config) Configured() bool {
 	return c.URL != "" && c.APIKey != "" && c.APISecret != ""
+}
+
+// VoiceEnabled reports whether voice stages may be served: the operator
+// opted in AND the SFU is configured. Either one missing means off, and
+// the client is told so via GET /config instead of discovering a dead
+// button.
+func (c Config) VoiceEnabled() bool {
+	return c.Enabled && c.Configured()
 }
 
 // RoomName returns the LiveKit room for a topic.
@@ -57,7 +72,7 @@ type TokenRequest struct {
 // listener token is genuinely publish-free at the SFU, not merely un-intended
 // by the app - the grant is absent from the signed token.
 func Mint(cfg Config, req TokenRequest) (string, string, error) {
-	if !cfg.Configured() {
+	if !cfg.VoiceEnabled() {
 		return "", "", ErrNotConfigured
 	}
 	if req.TopicID == "" || req.Roll == "" {

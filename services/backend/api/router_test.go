@@ -288,6 +288,7 @@ func newVoiceRouter(t *testing.T) (http.Handler, *auth.Service) {
 			URL:       "wss://voice.example.test",
 			APIKey:    "key",
 			APISecret: "secret-that-is-long-enough-to-sign-tokens",
+			Enabled:   true,
 		},
 		Stage:      stage.New(),
 		Moderators: map[string]bool{"241551058": true},
