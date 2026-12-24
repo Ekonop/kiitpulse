@@ -1,0 +1,128 @@
+# KIITPulse production stack: Caddy (TLS) + backend + Redis (+ LiveKit).
+#
+#   cp infra/env.prod.example .env.prod   # fill in every REQUIRED value
+#   docker compose -f infra/docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Voice is opt-in twice over: the livekit service only starts with
+# `--profile voice`, and the backend only serves stages when
+# KIITPULSE_VOICE_ENABLED=1 AND the LiveKit vars are set. Leave both off
+# until voice audio has been heard on a physical phone.
+#
+# Nothing except Caddy (80/443) and LiveKit media (7881/tcp, 7882/udp) is
+# published. Redis and the backend are reachable only on the compose
+# network. See docs/DEPLOY.md for the full runbook.
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      # Domain for the API/app origin; voice.<domain> is the SFU origin.
+      KIITPULSE_DOMAIN: "${KIITPULSE_DOMAIN:?set KIITPULSE_DOMAIN in .env.prod}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ../services/backend
+    restart: unless-stopped
+    env_file:
+      - ../.env.prod
+    environment:
+      KIITPULSE_ADDR: ":8080"
+      KIITPULSE_REDIS_ADDR: "redis:6379"
+      # The app is same-origin or native; "*" is a dev value. Set this to
+      # your web origin if you serve the web build from elsewhere.
+      KIITPULSE_ORIGIN: "${KIITPULSE_ORIGIN:-https://${KIITPULSE_DOMAIN}}"
+    expose:
+      - "8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    # Distroless image: the binary probes itself (see main.go healthcheck).
+    healthcheck:
+      test: ["CMD", "/app/server", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    # A campus burst should not take the box down with it.
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Password comes from .env.prod; the port is never published, this is
+    # defence in depth against other containers/hosts on the box.
+    entrypoint: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory-policy noeviction --requirepass \"$$KIITPULSE_REDIS_PASS\""]
+    environment:
+      KIITPULSE_REDIS_PASS: "${KIITPULSE_REDIS_PASS:?set KIITPULSE_REDIS_PASS in .env.prod}"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$KIITPULSE_REDIS_PASS\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # LiveKit SFU. Only with `--profile voice`. Keys must match
+  # KIITPULSE_LIVEKIT_KEY/_SECRET in .env.prod and must be real generated
+  # secrets, never the --dev pair from the local compose file.
+  livekit:
+    image: livekit/livekit-server:latest
+    profiles: ["voice"]
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${KIITPULSE_LIVEKIT_KEY:-unset}: ${KIITPULSE_LIVEKIT_SECRET:-unset}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7881:7881" # RTC/TCP fallback
+      - "7882:7882/udp" # RTC/UDP media
+    expose:
+      - "7880" # signalling, reached via Caddy at voice.<domain>
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7880/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # Redis AOF: radar, messages (24h), blocks, report log (30d). Losing it
+  # loses moderation state, not just rankings — back it up (docs/DEPLOY.md).
+  redis-data:
+  # Caddy certificates/account. Losing it means re-issuing certs (rate
+  # limits apply); back it up with the rest of the box.
+  caddy-data:
+  caddy-config:
