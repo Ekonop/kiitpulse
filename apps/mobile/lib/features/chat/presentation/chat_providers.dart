@@ -26,6 +26,7 @@ class TopicChatController extends StateNotifier<AsyncValue<List<EphemeralMessage
   SocketStatus get connectionState => _connection;
 
   SocketStatus _connection = SocketStatus.open;
+  Set<String> _blockedRolls = {};
 
   Future<void> _boot() async {
     final gateway = _ref.read(pulseGatewayProvider);
@@ -47,6 +48,12 @@ class TopicChatController extends StateNotifier<AsyncValue<List<EphemeralMessage
     });
 
     try {
+      _blockedRolls = await gateway.fetchBlockedRolls();
+    } catch (_) {
+      // A failed block-list fetch must not silence the room; history is
+      // already filtered server-side.
+    }
+    try {
       final history = await gateway.fetchRecentMessages(topicId);
       if (!mounted) return;
       // Merge rather than replace: a live message that arrived while the
@@ -54,7 +61,8 @@ class TopicChatController extends StateNotifier<AsyncValue<List<EphemeralMessage
       final current = state.valueOrNull ?? const <EphemeralMessage>[];
       final known = {for (final m in current) m.id};
       final merged = [
-        ...history.where((m) => !known.contains(m.id)),
+        ...history.where(
+            (m) => !known.contains(m.id) && !_blockedRolls.contains(m.senderRoll)),
         ...current,
       ]..sort((a, b) => a.timestamp.compareTo(b.timestamp));
       state = AsyncValue.data(merged);
@@ -67,6 +75,7 @@ class TopicChatController extends StateNotifier<AsyncValue<List<EphemeralMessage
 
   void _onIncoming(EphemeralMessage incoming) {
     if (!mounted) return;
+    if (_blockedRolls.contains(incoming.senderRoll)) return;
     final current = state.valueOrNull ?? const <EphemeralMessage>[];
 
     // Reconcile: if this is the ack for our optimistic copy, replace it in
@@ -184,6 +193,37 @@ class TopicChatController extends StateNotifier<AsyncValue<List<EphemeralMessage
     } catch (_) {
       // A reaction is not worth an error dialog; drop it silently.
     }
+  }
+
+  /// Report a message to moderation. Returns true when recorded.
+  Future<bool> report(EphemeralMessage message, String reason) async {
+    try {
+      await _ref.read(pulseGatewayProvider).reportMessage(
+            topicId: topicId,
+            messageId: message.id,
+            reportedRoll: message.senderRoll,
+            reason: reason,
+          );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Block a sender: server records it, and this room drops their
+  /// messages immediately (history is filtered server-side on next load).
+  Future<bool> block(String roll) async {
+    try {
+      await _ref.read(pulseGatewayProvider).blockUser(roll);
+    } catch (_) {
+      return false;
+    }
+    _blockedRolls = {..._blockedRolls, roll};
+    final current = state.valueOrNull ?? const <EphemeralMessage>[];
+    state = AsyncValue.data(
+      current.where((m) => m.senderRoll != roll).toList(),
+    );
+    return true;
   }
 
   @override

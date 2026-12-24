@@ -11,7 +11,9 @@ import 'pulse_gateway.dart';
 /// Live gateway against the Go backend in `services/backend`.
 ///
 /// REST surface:
-///   POST /auth/signin
+///   POST /auth/otp/request, POST /auth/signin
+///   POST /moderation/report, POST/GET/DELETE /moderation/block(s)
+///   DELETE /account
 ///   GET  /radar/zones/:zone?limit=50
 ///   GET  /radar/zones/:zone/population
 ///   POST /radar/topics
@@ -472,15 +474,56 @@ class LiveGateway implements PulseGateway {
   // ---- Session -----------------------------------------------------------
 
   @override
-  Future<Session> signIn(String email) async {
+  Future<OtpChallenge> requestOtp(String email) async {
     final res = await _http
         .post(
-          _uri('/auth/signin'),
+          _uri('/auth/otp/request'),
           headers: const {'content-type': 'application/json'},
           body: jsonEncode({'email': email}),
         )
         .timeout(const Duration(seconds: 10));
-    if (res.statusCode == 409 || res.statusCode == 403) {
+    if (res.statusCode == 429) {
+      throw const GatewayException(
+        'A code was just sent. Wait a minute before asking again.',
+        code: 'OTP_RESEND_TOO_SOON',
+      );
+    }
+    if (res.statusCode == 503) {
+      throw const GatewayException(
+        'Sign-in codes are not configured on this deployment yet.',
+        code: 'OTP_DELIVERY_NOT_CONFIGURED',
+      );
+    }
+    if (res.statusCode == 403) {
+      throw const GatewayException(
+        'Only verified @kiit.ac.in student accounts are permitted',
+        code: 'KIIT_DOMAIN_REQUIRED',
+      );
+    }
+    if (res.statusCode != 200) _fail(res);
+    final json = jsonDecode(res.body) as Map<String, dynamic>;
+    return OtpChallenge(
+      expiresIn: Duration(seconds: (json['expires_in'] as num?)?.toInt() ?? 600),
+      devCode: json['dev_code'] as String?,
+    );
+  }
+
+  @override
+  Future<Session> signIn(String email, String code) async {
+    final res = await _http
+        .post(
+          _uri('/auth/signin'),
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({'email': email, 'code': code}),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (res.statusCode == 401) {
+      throw const GatewayException(
+        'That code is wrong or expired. Request a new one.',
+        code: 'OTP_INVALID',
+      );
+    }
+    if (res.statusCode == 403) {
       throw const GatewayException(
         'Only verified @kiit.ac.in student accounts are permitted',
         code: 'KIIT_DOMAIN_REQUIRED',
@@ -497,6 +540,70 @@ class LiveGateway implements PulseGateway {
         Duration(seconds: (json['expires_in'] as num?)?.toInt() ?? 12 * 3600),
       ),
     );
+  }
+
+  // ---- Moderation --------------------------------------------------------
+
+  @override
+  Future<void> reportMessage({
+    required String topicId,
+    required String messageId,
+    required String reportedRoll,
+    required String reason,
+  }) async {
+    final res = await _http
+        .post(
+          _uri('/moderation/report'),
+          headers: _headers,
+          body: jsonEncode({
+            'topic_id': topicId,
+            'message_id': messageId,
+            'reported_roll': reportedRoll,
+            'reason': reason,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) _fail(res);
+  }
+
+  @override
+  Future<void> blockUser(String roll) async {
+    final res = await _http
+        .post(
+          _uri('/moderation/block'),
+          headers: _headers,
+          body: jsonEncode({'roll': roll}),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) _fail(res);
+  }
+
+  @override
+  Future<void> unblockUser(String roll) async {
+    final res = await _http
+        .delete(_uri('/moderation/block/$roll'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) _fail(res);
+  }
+
+  @override
+  Future<Set<String>> fetchBlockedRolls() async {
+    final res = await _http
+        .get(_uri('/moderation/blocks'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) _fail(res);
+    final json = jsonDecode(res.body) as Map<String, dynamic>;
+    return {
+      for (final r in (json['blocked'] as List<dynamic>? ?? const [])) '$r',
+    };
+  }
+
+  @override
+  Future<void> deleteAccount() async {
+    final res = await _http
+        .delete(_uri('/account'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) _fail(res);
   }
 
   @override

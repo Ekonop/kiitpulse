@@ -94,8 +94,34 @@ abstract interface class PulseGateway {
 
   // ---- Session -----------------------------------------------------------
 
-  /// Verify an @kiit.ac.in identity and return a session token.
-  Future<Session> signIn(String email);
+  /// Ask the server to email a one-time code to a campus address.
+  /// In demo/dev deployments the challenge carries the code so the UI can
+  /// show it; in production [OtpChallenge.devCode] is always null.
+  Future<OtpChallenge> requestOtp(String email);
+
+  /// Exchange email + one-time code for a session. An email alone is not
+  /// proof of identity: roll numbers are public.
+  Future<Session> signIn(String email, String code);
+
+  // ---- Moderation --------------------------------------------------------
+
+  /// Report a message. Three distinct reporters auto-hide it server-side.
+  Future<void> reportMessage({
+    required String topicId,
+    required String messageId,
+    required String reportedRoll,
+    required String reason,
+  });
+
+  /// Block a student: their messages stop reaching this client.
+  Future<void> blockUser(String roll);
+
+  Future<void> unblockUser(String roll);
+
+  Future<Set<String>> fetchBlockedRolls();
+
+  /// Delete this student's server-side data (activity, blocks, presence).
+  Future<void> deleteAccount();
 
   void dispose();
 }
@@ -117,4 +143,14 @@ class Session {
   final DateTime expiresAt;
 
   bool get isValid => DateTime.now().isBefore(expiresAt);
+}
+
+/// A pending sign-in code.
+class OtpChallenge {
+  const OtpChallenge({required this.expiresIn, this.devCode});
+
+  final Duration expiresIn;
+
+  /// Only set by demo/dev deployments with no mailbox. Never in production.
+  final String? devCode;
 }

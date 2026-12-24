@@ -9,6 +9,7 @@ import 'package:kiit_ui/kiit_ui.dart';
 import '../../voice_room/presentation/pinned_voice_banner.dart';
 import '../../voice_room/presentation/voice_providers.dart';
 import '../../voice_room/presentation/voice_stage_sheet.dart';
+import '../../../core/auth/auth_controller.dart';
 import '../../../core/providers.dart';
 import 'chat_providers.dart';
 import 'widgets/message_bubble.dart';
@@ -102,6 +103,38 @@ class _TopicRoomScreenState extends ConsumerState<TopicRoomScreen> {
                       onRetry: () => ref
                           .read(topicChatProvider(widget.topic.id).notifier)
                           .retry(message.id),
+                      onReport: _isMine(ref, message)
+                          ? null
+                          : (reason) async {
+                              final ok = await ref
+                                  .read(topicChatProvider(widget.topic.id)
+                                      .notifier)
+                                  .report(message, reason);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(ok
+                                      ? 'Report sent. Moderators will review it.'
+                                      : 'Could not send the report. Try again.'),
+                                ),
+                              );
+                            },
+                      onBlock: _isMine(ref, message)
+                          ? null
+                          : () async {
+                              final ok = await ref
+                                  .read(topicChatProvider(widget.topic.id)
+                                      .notifier)
+                                  .block(message.senderRoll);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(ok
+                                      ? 'Blocked ${message.senderRoll}.'
+                                      : 'Could not block. Try again.'),
+                                ),
+                              );
+                            },
                     );
                   },
                 );
@@ -118,6 +151,11 @@ class _TopicRoomScreenState extends ConsumerState<TopicRoomScreen> {
       ),
     );
   }
+}
+
+bool _isMine(WidgetRef ref, EphemeralMessage message) {
+  final session = ref.read(currentSessionProvider);
+  return session != null && session.rollNumber == message.senderRoll;
 }
 
 class _RoomAppBar extends StatelessWidget implements PreferredSizeWidget {

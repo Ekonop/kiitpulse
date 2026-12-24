@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:kiit_contracts/kiit_contracts.dart';
 
 import 'chat_socket_service.dart';
+import 'gateway_exception.dart';
 import 'pulse_gateway.dart';
 
 /// A fully simulated campus.
@@ -355,9 +356,31 @@ class DemoGateway implements PulseGateway {
   // Session
   // ---------------------------------------------------------------------
 
+  /// The demo has no mailbox, so the code is fixed and shown in the UI.
+  /// It still exercises the real two-step flow instead of a one-tap fake.
+  static const demoOtpCode = '000000';
+
+  final Set<String> _blockedRolls = {};
+  final List<Map<String, String>> _reports = [];
+
   @override
-  Future<Session> signIn(String email) async {
+  Future<OtpChallenge> requestOtp(String email) async {
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    return const OtpChallenge(
+      expiresIn: Duration(minutes: 10),
+      devCode: demoOtpCode,
+    );
+  }
+
+  @override
+  Future<Session> signIn(String email, String code) async {
     await Future<void>.delayed(const Duration(milliseconds: 320));
+    if (code.trim() != demoOtpCode) {
+      throw const GatewayException(
+        'That code is wrong or expired. Request a new one.',
+        code: 'OTP_INVALID',
+      );
+    }
     final clean = email.trim().toLowerCase();
     final roll = clean.split('@').first;
     _selfRoll = roll.toUpperCase();
@@ -366,9 +389,39 @@ class DemoGateway implements PulseGateway {
       email: clean,
       rollNumber: _selfRoll,
       branchTag: _selfBranch,
-      token: 'demo-session-$roll',
+      token: 'demo-session',
       expiresAt: DateTime.now().add(const Duration(hours: 12)),
     );
+  }
+
+  @override
+  Future<void> reportMessage({
+    required String topicId,
+    required String messageId,
+    required String reportedRoll,
+    required String reason,
+  }) async {
+    _reports.add({
+      'topic_id': topicId,
+      'message_id': messageId,
+      'reported_roll': reportedRoll,
+      'reason': reason,
+    });
+  }
+
+  @override
+  Future<void> blockUser(String roll) async => _blockedRolls.add(roll);
+
+  @override
+  Future<void> unblockUser(String roll) async => _blockedRolls.remove(roll);
+
+  @override
+  Future<Set<String>> fetchBlockedRolls() async => {..._blockedRolls};
+
+  @override
+  Future<void> deleteAccount() async {
+    _blockedRolls.clear();
+    _reports.clear();
   }
 
   String _selfRoll = '241551058';

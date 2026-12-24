@@ -110,7 +110,27 @@ class _HistoryFailsGateway implements PulseGateway {
   @override
   Future<List<FoilBadge>> fetchBadges(String studentRoll) async => const [];
   @override
-  Future<Session> signIn(String email) async => throw UnimplementedError();
+  Future<OtpChallenge> requestOtp(String email) async =>
+      const OtpChallenge(expiresIn: Duration(minutes: 10), devCode: '000000');
+  @override
+  Future<Session> signIn(String email, String code) async =>
+      throw UnimplementedError();
+  final Set<String> blocked = {};
+  @override
+  Future<void> reportMessage({
+    required String topicId,
+    required String messageId,
+    required String reportedRoll,
+    required String reason,
+  }) async {}
+  @override
+  Future<void> blockUser(String roll) async => blocked.add(roll);
+  @override
+  Future<void> unblockUser(String roll) async => blocked.remove(roll);
+  @override
+  Future<Set<String>> fetchBlockedRolls() async => {...blocked};
+  @override
+  Future<void> deleteAccount() async {}
   @override
   void dispose() {}
 }
