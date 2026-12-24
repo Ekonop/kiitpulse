@@ -252,4 +252,13 @@ failed"*.
   rolls in `KIITPULSE_MODERATOR_ROLLS`.
 - Account/data deletion: Passport → Delete my data (`DELETE /account`).
 - Play launch state and remaining external steps: `docs/PLAY_STORE.md`.
-  Privacy policy draft: `PRIVACY.md`.
+  Privacy policy draft: `PRIVACY.md`. Store listing draft:
+  `docs/STORE_LISTING.md`.
+- Play reviewer sign-in is env-gated (`KIITPULSE_REVIEWER_EMAIL` +
+  `KIITPULSE_REVIEWER_OTP`, off by default, rate-limited, audit-logged):
+  reviewers cannot receive @kiit.ac.in mail. See `docs/DEPLOY.md`.
+- Voice stages are gated off by default (`KIITPULSE_VOICE_ENABLED=1`
+  plus LiveKit vars to enable; `GET /config` tells the client, which
+  says so honestly instead of offering a dead join button). Production
+  deployment package: `infra/docker-compose.prod.yml`, runbook
+  `docs/DEPLOY.md`.
