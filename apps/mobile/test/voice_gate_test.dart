@@ -86,8 +86,11 @@ void main() {
     expect(find.text('Join to listen'), findsNothing);
     expect(find.text('LIVE STAGE'), findsNothing);
 
-    // Unmount so the demo gateway timers stop before invariant checks.
+    // Unmount and dispose explicitly: addTearDown runs after the
+    // pending-timer invariant check on some Flutter versions, and the
+    // demo gateway's clock/chatter timers would still be live.
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+    gateway.dispose();
   });
 }
